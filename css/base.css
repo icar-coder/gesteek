@@ -1,16 +1,23 @@
 *{box-sizing:border-box}
 :root{
-  --bg:#f4f6f8; --panel:#fff; --texto:#151a20; --suave:#697586;
-  --borde:#e2e6ea; --acento:#3b82f6;
-  --sombra:0 1px 3px rgba(0,0,0,.06),0 8px 24px rgba(0,0,0,.04);
-  --radio:12px; --radio-sm:9px;
+  color-scheme:light;
+  --bg:#f0f3f8; --panel:rgba(255,255,255,.82); --texto:#171c28; --suave:#697586;
+  --borde:rgba(116,130,157,.2); --acento:#6279f5;
+  --sombra:0 12px 32px rgba(37,49,78,.08),0 2px 6px rgba(37,49,78,.04);
+  --radio:18px; --radio-sm:12px;
+  --blur:18px;
 }
 html,body{height:100%}
 body{
   margin:0; background:var(--bg); color:var(--texto);
   font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
   font-size:15px; line-height:1.5;
-  transition:background .2s,color .2s;
+  transition:background .35s ease,color .35s ease;
+  overflow-x:hidden;
 }
 h1,h2,h3{margin:0;letter-spacing:-.02em}
 button{font:inherit}
+
+::selection{background:rgba(116,133,255,.35)}
+::-webkit-scrollbar{width:9px;height:9px}
+::-webkit-scrollbar-thumb{background:rgba(139,153,181,.35);border:2px solid transparent;border-radius:20px;background-clip:padding-box}

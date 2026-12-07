@@ -1,5 +1,5 @@
 // sw.js
-const VERSION = 'v1'; // ⚠️ CAMBIA ESTO cada vez que subas cambios importantes
+const VERSION = 'v2';
 const CACHE_ESTATICO = `gestor-estatico-${VERSION}`;
 const CACHE_EXTERNO = `gestor-externo-${VERSION}`;
 
@@ -17,6 +17,7 @@ const APP_SHELL = [
   './js/nucleo/util.js',
   './js/nucleo/dom.js',
   './js/nucleo/almacen.js',
+  './js/nucleo/sheets.js',
   './js/nucleo/app.js',
   './js/nucleo/blobstore.js',
   './js/modulos/tareas.js',

@@ -122,6 +122,15 @@
   background:var(--panel); border:1px solid var(--borde);
   border-radius:var(--radio); padding:11px 12px;
   box-shadow:var(--sombra);
+  backdrop-filter:blur(var(--blur));-webkit-backdrop-filter:blur(var(--blur));
+  transition:transform .22s ease,border-color .22s ease,box-shadow .22s ease;
+}
+.gastos__ahorro-card,.gastos__chart-card,.gastos__barras{
+  backdrop-filter:blur(var(--blur));-webkit-backdrop-filter:blur(var(--blur));
+  transition:transform .24s ease,border-color .24s ease,box-shadow .24s ease;
+}
+.item-mov:hover,.gastos__ahorro-card:hover,.gastos__chart-card:hover,.gastos__barras:hover{
+  transform:translateY(-2px);border-color:rgba(138,154,255,.27);box-shadow:var(--sombra);
 }
 .mov__tipo{ font-size:20px; line-height:1; flex:0 0 auto; padding-top:2px }
 .mov__cuerpo{ flex:1; min-width:0 }

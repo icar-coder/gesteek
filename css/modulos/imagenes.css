@@ -28,10 +28,11 @@
   border-radius:var(--radio);
   overflow:hidden;
   box-shadow:var(--sombra);
-  transition:transform .15s, box-shadow .15s;
+  backdrop-filter:blur(var(--blur));-webkit-backdrop-filter:blur(var(--blur));
+  transition:transform .25s cubic-bezier(.2,.7,.25,1),box-shadow .25s ease,border-color .25s ease;
   /* ⚠️ NO usar content-visibility aquí: rompe Masonry */
 }
-.card:hover{ transform:translateY(-2px); box-shadow:0 6px 22px rgba(0,0,0,.10) }
+.card:hover{ transform:translateY(-3px); box-shadow:0 14px 34px rgba(0,0,0,.22);border-color:rgba(138,154,255,.3) }
 .card.faltante{ opacity:.55; border-style:dashed }
 
 /* content-visibility SOLO en el modo fallback (sin Masonry) */

@@ -18,3 +18,20 @@
 .acciones{display:flex; gap:2px; flex:0 0 auto}
 .acciones button{background:transparent; border:none; padding:4px 6px; font-size:14px; opacity:.55}
 .acciones button:hover{opacity:1; background:rgba(127,127,127,.14)}
+
+.item{
+  background:var(--panel);
+  backdrop-filter:blur(var(--blur));-webkit-backdrop-filter:blur(var(--blur));
+  transition:transform .24s ease,border-color .24s ease,box-shadow .24s ease,opacity .24s ease;
+  animation:aparecer .38s ease both;
+}
+.item:hover{transform:translateY(-2px);border-color:rgba(138,154,255,.32);box-shadow:var(--sombra)}
+.lista .item:nth-child(2){animation-delay:.025s}
+.lista .item:nth-child(3){animation-delay:.05s}
+.lista .item:nth-child(4){animation-delay:.075s}
+
+@media(max-width:600px){
+  .item{gap:8px;padding:10px}
+  .acciones{gap:3px}
+  .acciones button{min-width:36px;min-height:36px;opacity:.8}
+}

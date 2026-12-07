@@ -17,13 +17,52 @@ Gestor.almacen = (() => {
 
   function escribir(modulo, datos){
     if(!soportado) return false;
-    try{ localStorage.setItem(clave(modulo), JSON.stringify(datos)); return true; }
+    try{
+      localStorage.setItem(clave(modulo), JSON.stringify(datos));
+      if(Gestor.sheets && Gestor.sheets.configurado()){
+        Gestor.sheets.guardar(modulo, datos).catch(err => Gestor.sheets.notificarError(err));
+      }
+      return true;
+    }
     catch(e){ console.warn('almacen.escribir:', e); return false; }
   }
 
   function borrar(modulo){
     if(!soportado) return;
-    try{ localStorage.removeItem(clave(modulo)); }catch(e){}
+    try{
+      if(Gestor.sheets && Gestor.sheets.configurado()){
+        if(!escribirLocal(modulo, null)) return;
+        Gestor.sheets.guardar(modulo, null).catch(err => Gestor.sheets.notificarError(err));
+      }else{
+        localStorage.removeItem(clave(modulo));
+      }
+    }catch(e){}
+  }
+
+  async function sincronizarRemoto(modulos){
+    if(!Gestor.sheets || !Gestor.sheets.configurado()) return false;
+    try{
+      const remotos = await Gestor.sheets.leerTodo();
+      for(const modulo of modulos){
+        if(Object.prototype.hasOwnProperty.call(remotos, modulo)){
+          if(!escribirLocal(modulo, remotos[modulo])) throw new Error(`No se pudo guardar localmente "${modulo}".`);
+          continue;
+        }
+        const local = leer(modulo, null);
+        if(local !== null) await Gestor.sheets.guardar(modulo, local);
+      }
+      Gestor.sheets.notificarEstado('conectado');
+      return true;
+    }catch(err){
+      Gestor.sheets.notificarError(err);
+      return false;
+    }
+  }
+
+  function escribirLocal(modulo, datos){
+    if(!soportado) return false;
+    try{ localStorage.setItem(clave(modulo), JSON.stringify(datos)); return true; }
+    catch(e){ console.warn('almacen.escribirLocal:', e); return false; }
   }
 
   const leerTema    = () => (soportado && localStorage.getItem(PREFIJO+'tema')) || null;
@@ -75,5 +114,5 @@ Gestor.almacen = (() => {
     fr.readAsText(file);
   }
 
-  return { soportado, leer, escribir, borrar, leerTema, guardarTema, exportarTodo, importarTodo };
+  return { soportado, leer, escribir, borrar, leerTema, guardarTema, exportarTodo, importarTodo, sincronizarRemoto };
 })();

@@ -1,11 +1,11 @@
 <!DOCTYPE html>
-<html lang="es" data-tema="claro">
+<html lang="es" data-tema="oscuro">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 
 <link rel="manifest" href="manifest.json">
-<meta name="theme-color" content="#3b82f6">
+<meta name="theme-color" content="#0b1018">
 
 <title>Mi Gestor</title>
 <link rel="stylesheet" href="css/base.css">
@@ -23,8 +23,10 @@
   <nav class="tabs" id="tabs"><!-- se llena solo --></nav>
   <div class="cabecera__acciones">
     <button id="btnTema" class="icono" title="Tema">🌙</button>
+    <button id="btnSheets" class="icono" title="Conectar Google Sheets">☁️</button>
     <button id="btnExportar" class="icono" title="Exportar todo (JSON)">⬇️</button>
     <button id="btnImportar" class="icono" title="Importar (JSON)">⬆️</button>
+    <span id="syncEstado" class="sync-estado">Solo dispositivo</span>
     <input type="file" id="fileInput" accept=".json,application/json" hidden>
   </div>
 </header>
@@ -33,15 +35,37 @@
 
 <main id="vista" class="vista"><!-- el módulo activo se monta aquí --></main>
 
+<dialog id="dlgSheets">
+  <div class="form">
+    <h2>Conectar Google Sheets</h2>
+    <p class="sheets__ayuda">Los registros se sincronizan con tu hoja. Los archivos originales de imágenes permanecen en este dispositivo. Consulta CONFIGURAR_GOOGLE_SHEETS.md para preparar Apps Script.</p>
+    <div class="campo">
+      <label for="sheetsUrl">URL de Apps Script</label>
+      <input id="sheetsUrl" type="url" autocomplete="url" placeholder="https://script.google.com/macros/s/.../exec">
+    </div>
+    <div class="campo">
+      <label for="sheetsToken">Token de acceso</label>
+      <input id="sheetsToken" type="password" autocomplete="new-password" placeholder="Token generado por Apps Script">
+    </div>
+    <div id="sheetsDialogStatus" class="sheets__estado" role="status"></div>
+    <div class="pie sheets__acciones">
+      <button id="btnSheetsDesconectar" type="button">Desconectar</button>
+      <button id="btnSheetsProbar" type="button">Probar</button>
+      <button id="btnSheetsGuardar" type="button" class="primario">Conectar</button>
+    </div>
+  </div>
+</dialog>
+
 <!-- Núcleo -->
 <script src="js/nucleo/util.js"></script>
 <script src="js/nucleo/dom.js"></script>
 <script src="js/nucleo/almacen.js"></script>
+<script src="js/nucleo/sheets.js"></script>
 <script src="js/nucleo/app.js"></script>
 <script src="js/nucleo/blobstore.js"></script>
 
 <!-- Chart.js (UMD, expone window.Chart) -->
-<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js" defer></script>
 
 <!-- Módulos -->
 <script src="js/modulos/tareas.js"></script>
@@ -61,6 +85,6 @@
     });
   }
 </script>
-<script>Gestor.app.arrancar();</script>
+<script>Gestor.app.arrancar().catch(error => console.error('Fallo al iniciar Mi Gestor:', error));</script>
 </body>
 </html>

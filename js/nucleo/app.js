@@ -14,6 +14,7 @@ Gestor.app = (() => {
   }
 
   function listaModulos(){ return [...modulos.values()]; }
+  function idsRemotos(){ return [...listaModulos().map(m => m.id), 'gastos_config']; }
 
   function ir(id){
     if(!modulos.has(id)) return;
@@ -52,20 +53,53 @@ Gestor.app = (() => {
   function aplicarTema(t){
     document.documentElement.dataset.tema = t;
     $('#btnTema').textContent = t === 'oscuro' ? '☀️' : '🌙';
+    document.querySelector('meta[name="theme-color"]').content = t === 'oscuro' ? '#0b1018' : '#f0f3f8';
     almacen.guardarTema(t);
   }
   function alternarTema(){
     aplicarTema(document.documentElement.dataset.tema === 'oscuro' ? 'claro' : 'oscuro');
   }
 
-  function arrancar(){
+  function estadoSheets(estado){
+    const etiqueta = $('#syncEstado');
+    const nombres = {
+      local: 'Solo dispositivo',
+      conectado: 'Sheets conectado',
+      sincronizando: 'Sincronizando…',
+      error: 'Error de sincronización'
+    };
+    etiqueta.textContent = nombres[estado] || nombres.local;
+    etiqueta.dataset.estado = estado;
+  }
+
+  function mostrarAviso(mensaje, tipo = ''){
+    const aviso = $('#aviso');
+    aviso.textContent = mensaje;
+    aviso.dataset.tipo = tipo;
+    aviso.hidden = false;
+  }
+
+  async function arrancar(){
     // tema
-    let tema = almacen.leerTema();
-    if(!tema){
-      tema = window.matchMedia('(prefers-color-scheme: dark)').matches ? 'oscuro' : 'claro';
-    }
+    const tema = almacen.leerTema() || 'oscuro';
     aplicarTema(tema);
     $('#btnTema').addEventListener('click', alternarTema);
+
+    window.addEventListener('gestor:sheets-status', e => {
+      estadoSheets(e.detail.estado);
+      if(e.detail.estado === 'conectado' && $('#aviso').dataset.tipo === 'sheets-error'){
+        $('#aviso').hidden = true;
+      }
+    });
+    window.addEventListener('gestor:sheets-error', e => {
+      estadoSheets('error');
+      mostrarAviso(`⚠️ Google Sheets: ${e.detail.mensaje} Los cambios locales se conservan.`, 'sheets-error');
+    });
+    window.addEventListener('online', async () => {
+      if(!Gestor.sheets.configurado()) return;
+      const correcto = await almacen.sincronizarRemoto(idsRemotos());
+      if(correcto && activo) ir(activo);
+    });
 
     // aviso si no hay localStorage
     if(!almacen.soportado){
@@ -81,18 +115,84 @@ Gestor.app = (() => {
     $('#fileInput').addEventListener('change', (e) => {
       const f = e.target.files && e.target.files[0];
       if(!f) return;
-      almacen.importarTodo(f, listaModulos(), (err) => {
+      almacen.importarTodo(f, listaModulos(), async (err) => {
         e.target.value = '';
         if(err){ alert('❌ ' + err.message); return; }
+        if(Gestor.sheets.configurado()){
+          try{ await Gestor.sheets.sincronizarPendientes(); }
+          catch(error){
+            alert(`⚠️ Se importó en este dispositivo, pero no se sincronizó con Sheets: ${error.message}`);
+            return;
+          }
+        }
         alert('✅ Importado. Recargando…');
         location.reload();
       });
+    });
+
+    const dlgSheets = $('#dlgSheets');
+    const urlSheets = $('#sheetsUrl');
+    const tokenSheets = $('#sheetsToken');
+    const estadoDialogo = $('#sheetsDialogStatus');
+    const btnProbar = $('#btnSheetsProbar');
+    const btnConectar = $('#btnSheetsGuardar');
+    const btnDesconectar = $('#btnSheetsDesconectar');
+
+    $('#btnSheets').addEventListener('click', () => {
+      const cfg = Gestor.sheets.configuracion();
+      urlSheets.value = cfg ? cfg.url : '';
+      tokenSheets.value = cfg ? cfg.token : '';
+      estadoDialogo.textContent = '';
+      btnDesconectar.hidden = !cfg;
+      dlgSheets.showModal();
+    });
+    btnProbar.addEventListener('click', async () => {
+      estadoDialogo.textContent = 'Probando conexión…';
+      try{
+        const resultado = await Gestor.sheets.probar({ url: urlSheets.value, token: tokenSheets.value });
+        estadoDialogo.textContent = `Conexión correcta${resultado ? `: ${resultado}` : ''}.`;
+      }catch(error){
+        estadoDialogo.textContent = error.message;
+      }
+    });
+    btnConectar.addEventListener('click', async () => {
+      btnConectar.disabled = true;
+      estadoDialogo.textContent = 'Conectando y sincronizando datos…';
+      try{
+        const config = { url: urlSheets.value, token: tokenSheets.value };
+        await Gestor.sheets.probar(config);
+        Gestor.sheets.guardarConfiguracion(config);
+        const correcto = await almacen.sincronizarRemoto(idsRemotos());
+        if(!correcto) throw new Error('No se completó la sincronización. Revisa la conexión e inténtalo otra vez.');
+        estadoDialogo.textContent = 'Conectado. Tus datos ya están sincronizados.';
+        dlgSheets.close();
+        if(activo) ir(activo);
+        $('#aviso').hidden = true;
+      }catch(error){
+        estadoDialogo.textContent = error.message;
+      }finally{
+        btnConectar.disabled = false;
+      }
+    });
+    btnDesconectar.addEventListener('click', () => {
+      Gestor.sheets.desconectar();
+      dlgSheets.close();
+      mostrarAviso('Google Sheets desconectado. Los datos guardados en este dispositivo se mantienen.');
+    });
+    dlgSheets.addEventListener('click', e => {
+      if(e.target === dlgSheets) dlgSheets.close();
     });
 
     // tabs y arranque
     pintarTabs();
     const recordado = (() => { try{ return localStorage.getItem('gestor.pestana'); }catch(e){ return null; } })();
     const inicial = (recordado && modulos.has(recordado)) ? recordado : listaModulos()[0]?.id;
+    if(Gestor.sheets.configurado()){
+      estadoSheets('sincronizando');
+      mostrarAviso('☁️ Sincronizando datos con Google Sheets…');
+      await almacen.sincronizarRemoto(idsRemotos());
+      if($('#syncEstado').dataset.estado !== 'error') $('#aviso').hidden = true;
+    }
     if(inicial) ir(inicial);
   }
 
