@@ -20,3 +20,5 @@ La primera conexión importa los datos locales que todavía no existan en la hoj
 - Esta integración está pensada para uso personal. Dos dispositivos pueden sincronizar los mismos datos, pero ediciones simultáneas del mismo módulo se guardan como una copia completa y la última escritura prevalece.
 - La hoja `GestorData` la crea el script. Mantén su estructura; no edites directamente los bloques JSON.
 - La conexión necesita internet. Si no está disponible, los cambios se conservan localmente y la app vuelve a intentar sincronizar.
+
+Para filtrar gastos por proyecto e incrustarlos en AFFiNE, consulta [Integrar AFFiNE y Filen](./INTEGRACION_AFFINE_FILEN.md).

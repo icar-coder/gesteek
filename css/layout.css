@@ -6,6 +6,11 @@
   box-shadow:0 8px 24px rgba(0,0,0,.08);
 }
 .marca{font-size:18px;white-space:nowrap}
+.proyecto-activo{
+  color:var(--suave);font-size:13px;font-weight:600;white-space:nowrap;
+  overflow:hidden;text-overflow:ellipsis;max-width:260px;
+}
+.proyecto-activo[hidden]{display:none}
 .tabs{display:flex; gap:5px; flex:1; flex-wrap:wrap}
 .tabs button{
   background:transparent; border:1px solid transparent; color:var(--suave);
@@ -69,4 +74,13 @@
   .tabs{left:8px;right:8px}
   .tabs button{font-size:12px}
   .vista{padding-left:10px;padding-right:10px}
+}
+
+.modo-embed .cabecera__acciones,.modo-embed .tabs{display:none}
+.modo-embed .cabecera{justify-content:flex-start}
+.modo-embed .vista{max-width:1200px;padding-top:16px}
+
+@media(max-width:700px){
+  .proyecto-activo{font-size:12px;max-width:42vw}
+  .modo-embed .vista{padding-bottom:20px}
 }

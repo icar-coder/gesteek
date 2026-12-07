@@ -55,6 +55,7 @@ dialog[open]{animation:dialogEntrada .24s cubic-bezier(.2,.7,.25,1) both}
 dialog::backdrop{background:rgba(2,5,12,.62);backdrop-filter:blur(5px)}
 .form{padding:18px; display:flex; flex-direction:column; gap:13px}
 .campo{display:flex; flex-direction:column; gap:5px}
+.campo[hidden]{display:none}
 .campo label{font-size:12px; font-weight:700; color:var(--suave);
   text-transform:uppercase; letter-spacing:.05em}
 .fila2{display:grid; grid-template-columns:1fr 1fr; gap:12px}

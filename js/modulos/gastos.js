@@ -2,6 +2,7 @@
   const { el, vaciar } = Gestor.dom;
   const util = Gestor.util;
   const almacen = Gestor.almacen;
+  const contexto = Gestor.app.contexto;
 
   const ID = 'gastos';
   const CONFIG_KEY = 'gastos.config';
@@ -15,14 +16,17 @@
   let onKey = null;
   let tmrBuscar = null;
 
-  let config = { objetivoAhorro: 20, ultimoAviso: '' };
+  let config = { objetivoAhorro: 20, ultimoAviso: '', presupuestosProyectos: {} };
   let chartEvol = null;
   let chartCat = null;
 
   const cargar = () => { movimientos = almacen.leer(ID, []) || []; };
   const guardar = () => almacen.escribir(ID, movimientos);
   const cargarConfig = () => {
-    config = Object.assign({ objetivoAhorro: 20, ultimoAviso: '' }, almacen.leer(CONFIG_KEY, {}));
+    config = Object.assign({ objetivoAhorro: 20, ultimoAviso: '', presupuestosProyectos: {} }, almacen.leer(CONFIG_KEY, {}));
+    if(!config.presupuestosProyectos || typeof config.presupuestosProyectos !== 'object' || Array.isArray(config.presupuestosProyectos)){
+      config.presupuestosProyectos = {};
+    }
   };
   const guardarConfig = () => almacen.escribir(CONFIG_KEY, config);
 
@@ -34,6 +38,23 @@
     return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}`;
   };
   const mesDe = (fecha) => (fecha ? String(fecha).slice(0,7) : '');
+  const claveProyecto = (valor) => String(valor || '').trim().normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
+  const proyectoCoincide = (movimiento) =>
+    !contexto.proyecto || claveProyecto(movimiento.proyecto) === claveProyecto(contexto.proyecto);
+  const presupuestoProyectoKey = (proyecto) => `proyecto:${proyecto}`;
+
+  function urlHttp(valor){
+    if(!valor) return '';
+    try{
+      const url = new URL(String(valor).trim());
+      return !url.username && !url.password && (url.protocol === 'https:' || url.protocol === 'http:') ? url.href : '';
+    }catch(e){ return ''; }
+  }
+
+  function proyectoActual(){
+    const encontrado = movimientos.find(m => claveProyecto(m.proyecto) === claveProyecto(contexto.proyecto));
+    return encontrado ? String(encontrado.proyecto).trim() : contexto.proyecto;
+  }
 
   function etiquetaMes(ym){
     if(!ym) return '—';
@@ -50,14 +71,14 @@
 
   function mesesDisponibles(){
     const s = new Set();
-    movimientos.forEach(m => { if(m.fecha) s.add(mesDe(m.fecha)); });
+    movimientos.forEach(m => { if(proyectoCoincide(m) && m.fecha) s.add(mesDe(m.fecha)); });
     s.add(mesActual());
     return [...s].sort().reverse();
   }
 
   function categoriasDisponibles(){
     const s = new Set();
-    movimientos.forEach(m => { if(m.categoria) s.add(m.categoria); });
+    movimientos.forEach(m => { if(proyectoCoincide(m) && m.categoria) s.add(m.categoria); });
     ['Comida','Transporte','Casa','Ocio','Salud','Compras','Suscripciones','Nómina','Extras']
       .forEach(c => s.add(c));
     return [...s].sort((a,b)=>a.localeCompare(b,'es'));
@@ -66,11 +87,12 @@
   function visibles(){
     const t = filtro.texto.trim().toLowerCase();
     const r = movimientos.filter(m => {
+      if(!proyectoCoincide(m)) return false;
       if(filtro.tipo !== 'todos' && m.tipo !== filtro.tipo) return false;
       if(filtro.categoria !== 'todas' && m.categoria !== filtro.categoria) return false;
       if(filtro.mes !== 'todos' && mesDe(m.fecha) !== filtro.mes) return false;
       if(t){
-        const blob = `${m.descripcion||''} ${m.notas||''} ${m.categoria||''}`.toLowerCase();
+        const blob = `${m.descripcion||''} ${m.notas||''} ${m.categoria||''} ${m.proyecto||''}`.toLowerCase();
         if(!blob.includes(t)) return false;
       }
       return true;
@@ -97,6 +119,7 @@
   function resumenDelMes(ym){
     let ingresos = 0, gastos = 0;
     for(const m of movimientos){
+      if(!proyectoCoincide(m)) continue;
       if(mesDe(m.fecha) !== ym) continue;
       const v = Number(m.monto) || 0;
       if(m.tipo === 'ingreso') ingresos += v;
@@ -113,6 +136,7 @@
   function gastosPorCategoria(){
     const map = new Map();
     for(const m of movimientos){
+      if(!proyectoCoincide(m)) continue;
       if(m.tipo !== 'gasto') continue;
       if(filtro.mes !== 'todos' && mesDe(m.fecha) !== filtro.mes) continue;
       const c = m.categoria || 'Sin categoría';
@@ -133,6 +157,7 @@
     }
     const map = new Map(out.map(m=>[m.ym,m]));
     for(const mov of movimientos){
+      if(!proyectoCoincide(mov)) continue;
       const slot = map.get(mesDe(mov.fecha));
       if(!slot) continue;
       const v = Number(mov.monto)||0;
@@ -317,7 +342,7 @@
 
   /* ---------- Render ---------- */
   function pintar(){
-    const { lista, stats, selCat, selMes, datalist, catResumen, ahorro } = refs;
+    const { lista, stats, selCat, selMes, datalist, datalistProyecto, catResumen, ahorro, presupuestoProyecto } = refs;
     if(!lista) return;
 
     const cats = categoriasDisponibles();
@@ -338,6 +363,10 @@
 
     vaciar(datalist);
     cats.forEach(c => datalist.append(el('option',{value:c})));
+    vaciar(datalistProyecto);
+    [...new Set(movimientos.map(m => String(m.proyecto || '').trim()).filter(Boolean))]
+      .sort((a,b)=>a.localeCompare(b,'es'))
+      .forEach(p => datalistProyecto.append(el('option',{value:p})));
 
     const r = resumen();
     vaciar(stats);
@@ -351,7 +380,14 @@
 
     // tasa de ahorro (período filtrado)
     const tasa = tasaAhorro(r.ingresos, r.gastos);
-    pintarAhorro(tasa, r.ingresos);
+    if(contexto.proyecto){
+      ahorro.hidden = true;
+      pintarPresupuestoProyecto();
+    }else{
+      ahorro.hidden = false;
+      presupuestoProyecto.hidden = true;
+      pintarAhorro(tasa, r.ingresos);
+    }
 
     // resumen textual por categoría (se mantiene; el doughnut lo complementa)
     const gc = gastosPorCategoria();
@@ -377,9 +413,13 @@
     vaciar(lista);
     if(!vis.length){
       const v = el('div',{class:'vacio'});
-      v.append(el('div',{texto: movimientos.length ? '🔍 Nada coincide' : '💸 Todavía no hay movimientos'}));
-      v.append(el('div',{style:'margin-top:6px;font-size:13px',
-        texto: movimientos.length ? 'Cambia los filtros.' : 'Pulsa "+ Nuevo" para empezar.'}));
+      const tieneMovimientosProyecto = movimientos.some(proyectoCoincide);
+      v.append(el('div',{texto: movimientos.length && (tieneMovimientosProyecto || !contexto.proyecto)
+        ? '🔍 Nada coincide' : '💸 Todavía no hay movimientos'}));
+      const ayuda = contexto.proyecto && !tieneMovimientosProyecto
+        ? 'Añade el primer movimiento de este proyecto con "+ Nuevo".'
+        : movimientos.length ? 'Cambia los filtros.' : 'Pulsa "+ Nuevo" para empezar.';
+      v.append(el('div',{style:'margin-top:6px;font-size:13px',texto:ayuda}));
       lista.append(v);
     } else {
       let mesAgrupado = null;
@@ -456,18 +496,95 @@
     }
   }
 
+  function pintarPresupuestoProyecto(){
+    const cont = refs.presupuestoProyecto;
+    if(!cont || !contexto.proyecto) return;
+    cont.hidden = false;
+    vaciar(cont);
+
+    const proyecto = proyectoActual();
+    const clave = presupuestoProyectoKey(proyecto);
+    const presupuesto = Math.max(0, Number(config.presupuestosProyectos[clave]) || 0);
+    const gastado = movimientos.reduce((total, m) => {
+      if(m.tipo !== 'gasto' || claveProyecto(m.proyecto) !== claveProyecto(proyecto)) return total;
+      return total + (Number(m.monto) || 0);
+    }, 0);
+    const restante = presupuesto ? presupuesto - gastado : null;
+    const porcentaje = presupuesto ? gastado / presupuesto * 100 : 0;
+    const estado = presupuesto && porcentaje >= 100 ? 'mal' : presupuesto && porcentaje >= 80 ? 'aviso' : 'ok';
+
+    const input = el('input',{
+      id:'g-presupuesto-proyecto', type:'number', min:'0', step:'0.01',
+      value: presupuesto || '', placeholder:'Sin límite',
+      'aria-label':`Presupuesto total de ${proyecto}`
+    });
+    input.addEventListener('change', () => {
+      const texto = input.value.trim();
+      const valor = texto ? Number(texto) : 0;
+      if(!Number.isFinite(valor) || valor < 0){
+        input.setCustomValidity('Introduce un presupuesto igual o mayor que cero.');
+        input.reportValidity();
+        return;
+      }
+      input.setCustomValidity('');
+      if(valor > 0) config.presupuestosProyectos[clave] = valor;
+      else delete config.presupuestosProyectos[clave];
+      guardarConfig();
+      pintar();
+    });
+
+    const barra = el('div',{class:'gastos__presupuesto-track'},
+      el('div',{class:`gastos__presupuesto-fill ${estado}`,style:`width:${Math.min(100,Math.max(0,porcentaje))}%`})
+    );
+    cont.append(
+      el('div',{class:`gastos__presupuesto-card ${estado}`},
+        el('div',{class:'gastos__presupuesto-cab'},
+          el('div',{},
+            el('span',{class:'gastos__ahorro-label',texto:'Presupuesto total del proyecto'}),
+            el('h3',{texto:proyecto})
+          ),
+          el('label',{class:'gastos__presupuesto-entrada'},
+            el('span',{texto:'Límite (€)'}),
+            input
+          )
+        ),
+        barra,
+        el('div',{class:'gastos__presupuesto-resumen'},
+          el('span',{},el('small',{texto:'Gastado'}),el('strong',{texto:formatoMonto(gastado)})),
+          el('span',{},el('small',{texto:'Disponible'}),el('strong',{texto:restante === null ? '—' : formatoMonto(restante)})),
+          el('span',{class:'gastos__presupuesto-porcentaje',texto:presupuesto ? `${porcentaje.toFixed(1)}% utilizado` : 'Define un límite para controlar el proyecto'})
+        )
+      )
+    );
+  }
+
   function fila(m){
     const esIngreso = m.tipo === 'ingreso';
 
     const meta = el('div',{class:'mov__meta'});
     if(m.categoria) meta.append(el('span',{class:'tag',texto:m.categoria}));
     if(m.fecha)     meta.append(el('span',{texto:util.formatoFecha(m.fecha)}));
+    if(m.proyecto && !contexto.proyecto) meta.append(el('span',{class:'tag',texto:m.proyecto}));
 
     const cuerpo = el('div',{class:'mov__cuerpo'},
       el('div',{class:'mov__desc', texto:m.descripcion}),
       meta.children.length ? meta : null
     );
     if(m.notas) cuerpo.append(el('div',{class:'mov__notas', texto:m.notas}));
+    const referencia = urlHttp(m.urlReferencia);
+    const adjunto = urlHttp(m.urlAdjunto);
+    if(referencia || adjunto){
+      const enlaces = el('div',{class:'mov__enlaces'});
+      if(referencia) enlaces.append(el('a',{
+        class:'mov__enlace',href:referencia,target:'_blank',rel:'noopener noreferrer',
+        texto:'↗ Nota AFFiNE'
+      }));
+      if(adjunto) enlaces.append(el('a',{
+        class:'mov__enlace',href:adjunto,target:'_blank',rel:'noopener noreferrer',
+        texto:'📎 Archivo'
+      }));
+      cuerpo.append(enlaces);
+    }
 
     return el('li',{class:'item-mov '+(esIngreso?'es-ingreso':'es-gasto')},
       el('span',{class:'mov__tipo '+(esIngreso?'ingreso':'gasto'), texto: esIngreso?'💰':'💸'}),
@@ -491,8 +608,11 @@
   function abrirNuevo(){
     editandoId = null;
     refs.form.reset();
+    refs.urlReferencia.setCustomValidity('');
+    refs.urlAdjunto.setCustomValidity('');
     refs.dlgTitulo.textContent = 'Nuevo movimiento';
     refs.tipo.value = 'gasto';
+    refs.proyecto.value = contexto.proyecto ? proyectoActual() : '';
     refs.fecha.value = util.hoyISO();
     refs.dlg.showModal();
     setTimeout(()=>refs.monto?.focus(),50);
@@ -501,13 +621,18 @@
   function abrirEdicion(id){
     const m = movimientos.find(x=>x.id===id); if(!m) return;
     editandoId = id;
+    refs.urlReferencia.setCustomValidity('');
+    refs.urlAdjunto.setCustomValidity('');
     refs.dlgTitulo.textContent = 'Editar';
     refs.tipo.value = m.tipo || 'gasto';
     refs.monto.value = m.monto || '';
     refs.descripcion.value = m.descripcion || '';
     refs.categoria.value = m.categoria || '';
+    refs.proyecto.value = m.proyecto || '';
     refs.fecha.value = m.fecha || '';
     refs.notas.value = m.notas || '';
+    refs.urlReferencia.value = m.urlReferencia || '';
+    refs.urlAdjunto.value = m.urlAdjunto || '';
     refs.dlg.showModal();
     setTimeout(()=>refs.monto?.focus(),50);
   }
@@ -560,8 +685,20 @@
     const descripcion = el('input',{type:'text',maxlength:'120',placeholder:'¿En qué?',required:'true'});
     const categoria = el('input',{list:'g-listaCats',maxlength:'30',placeholder:'Comida…'});
     const datalist = el('datalist',{id:'g-listaCats'});
+    const proyecto = el('input',{id:'g-proyecto',list:'g-listaProyectos',maxlength:'80',placeholder:'Remodelación…'});
+    const datalistProyecto = el('datalist',{id:'g-listaProyectos'});
+    const proyectoCampo = el('div',{class:'campo'},
+      el('label',{for:'g-proyecto',texto:'Proyecto'}),
+      proyecto,
+      datalistProyecto
+    );
+    proyecto.readOnly = !!contexto.proyecto;
+    proyectoCampo.hidden = !!contexto.proyecto;
     const fecha = el('input',{type:'date'});
     const notas = el('textarea',{maxlength:'1000',placeholder:'Notas opcionales…'});
+    const urlReferencia = el('input',{id:'g-url-referencia',type:'text',inputmode:'url',autocomplete:'url',maxlength:'2048',placeholder:'https://affine.example/...'});
+    const urlAdjunto = el('input',{id:'g-url-adjunto',type:'text',inputmode:'url',autocomplete:'url',maxlength:'2048',placeholder:'https://filen.io/...'});
+    const presupuestoProyecto = el('section',{class:'gastos__presupuesto-proyecto',hidden:true});
 
     form.append(
       dlgTitulo,
@@ -574,6 +711,11 @@
         el('div',{class:'campo'}, el('label',{texto:'Categoría'}), categoria, datalist),
         el('div',{class:'campo'}, el('label',{texto:'Fecha'}), fecha)
       ),
+      el('div',{class:'fila2'},
+        proyectoCampo,
+        el('div',{class:'campo'}, el('label',{for:'g-url-referencia',texto:'URL de la nota AFFiNE'}), urlReferencia)
+      ),
+      el('div',{class:'campo'}, el('label',{for:'g-url-adjunto',texto:'URL del archivo o recibo (Filen)'}), urlAdjunto),
       el('div',{class:'campo'}, el('label',{texto:'Notas'}), notas),
       el('div',{class:'pie'},
         el('button',{type:'button',texto:'Cancelar',onclick:()=>dlg.close()}),
@@ -582,11 +724,12 @@
     );
     dlg.append(form);
 
-    contenedor.append(cab, barra, stats, ahorro, graficas, catResumen, lista, dlg);
+    contenedor.append(cab, barra, stats, presupuestoProyecto, ahorro, graficas, catResumen, lista, dlg);
 
     refs = {
-      dlg, form, dlgTitulo, tipo, monto, descripcion, categoria, fecha, notas,
-      lista, stats, catResumen, ahorro, datalist,
+      dlg, form, dlgTitulo, tipo, monto, descripcion, categoria, proyecto, fecha, notas,
+      urlReferencia, urlAdjunto, lista, stats, catResumen, ahorro, presupuestoProyecto,
+      datalist, datalistProyecto,
       canvasEvol: graficas.querySelector('#g-chart-evol'),
       canvasCat:  graficas.querySelector('#g-chart-cat'),
       selCat: barra.querySelector('#g-cat'),
@@ -605,13 +748,28 @@
 
     form.addEventListener('submit',(e)=>{
       e.preventDefault();
+      const referencia = urlReferencia.value.trim() ? urlHttp(urlReferencia.value) : '';
+      const adjunto = urlAdjunto.value.trim() ? urlHttp(urlAdjunto.value) : '';
+      if(urlReferencia.value.trim() && !referencia){
+        urlReferencia.setCustomValidity('Usa un enlace HTTP o HTTPS válido.');
+        urlReferencia.reportValidity();
+        return;
+      }
+      if(urlAdjunto.value.trim() && !adjunto){
+        urlAdjunto.setCustomValidity('Usa un enlace HTTP o HTTPS válido.');
+        urlAdjunto.reportValidity();
+        return;
+      }
       const datos = {
         tipo: tipo.value,
         monto: parseFloat(monto.value),
         descripcion: descripcion.value.trim(),
         categoria: categoria.value.trim(),
+        proyecto: contexto.proyecto ? proyectoActual() : proyecto.value.trim(),
         fecha: fecha.value,
-        notas: notas.value.trim()
+        notas: notas.value.trim(),
+        urlReferencia: referencia,
+        urlAdjunto: adjunto
       };
       if(!datos.descripcion){ descripcion.focus(); return; }
       if(!isFinite(datos.monto) || datos.monto <= 0){ monto.focus(); return; }
@@ -623,8 +781,10 @@
         movimientos.push({ id: util.uid(), ...datos, creada: Date.now() });
       }
       guardar(); dlg.close(); pintar();
-      comprobarObjetivo();
+      if(!contexto.proyecto) comprobarObjetivo();
     });
+
+    [urlReferencia,urlAdjunto].forEach(input => input.addEventListener('input', () => input.setCustomValidity('')));
 
     dlg.addEventListener('click',(e)=>{
       const r = dlg.getBoundingClientRect();

@@ -4,6 +4,12 @@ Gestor.app = (() => {
 
   const { $, el, vaciar } = Gestor.dom;
   const almacen = Gestor.almacen;
+  const parametrosUrl = new URLSearchParams(location.search);
+  const contexto = {
+    proyecto: (parametrosUrl.get('proyecto') || '').trim(),
+    embed: parametrosUrl.get('embed') === '1',
+    vista: parametrosUrl.get('vista') || ''
+  };
 
   /** Registra un módulo. Estructura esperada:
    *  { id, nombre, icono, montar(contenedor), desmontar?() }
@@ -84,6 +90,12 @@ Gestor.app = (() => {
     const tema = almacen.leerTema() || 'oscuro';
     aplicarTema(tema);
     $('#btnTema').addEventListener('click', alternarTema);
+    document.body.classList.toggle('modo-embed', contexto.embed);
+    if(contexto.proyecto){
+      const tituloProyecto = $('#proyectoActivo');
+      tituloProyecto.textContent = `Proyecto · ${contexto.proyecto}`;
+      tituloProyecto.hidden = false;
+    }
 
     window.addEventListener('gestor:sheets-status', e => {
       estadoSheets(e.detail.estado);
@@ -186,7 +198,9 @@ Gestor.app = (() => {
     // tabs y arranque
     pintarTabs();
     const recordado = (() => { try{ return localStorage.getItem('gestor.pestana'); }catch(e){ return null; } })();
-    const inicial = (recordado && modulos.has(recordado)) ? recordado : listaModulos()[0]?.id;
+    const solicitada = contexto.embed ? 'gastos' : contexto.vista;
+    const inicial = modulos.has(solicitada) ? solicitada :
+      ((recordado && modulos.has(recordado)) ? recordado : listaModulos()[0]?.id);
     if(Gestor.sheets.configurado()){
       estadoSheets('sincronizando');
       mostrarAviso('☁️ Sincronizando datos con Google Sheets…');
@@ -196,5 +210,12 @@ Gestor.app = (() => {
     if(inicial) ir(inicial);
   }
 
-  return { registrar, ir, arrancar, listaModulos, get activo(){ return activo; } };
+  return {
+    registrar,
+    ir,
+    arrancar,
+    listaModulos,
+    get contexto(){ return { ...contexto }; },
+    get activo(){ return activo; }
+  };
 })();
