@@ -1,5 +1,5 @@
 // sw.js
-const VERSION = 'v4';
+const VERSION = 'v5';
 const CACHE_ESTATICO = `gestor-estatico-${VERSION}`;
 const CACHE_EXTERNO = `gestor-externo-${VERSION}`;
 

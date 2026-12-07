@@ -7,6 +7,7 @@ Gestor.app = (() => {
   const parametrosUrl = new URLSearchParams(location.search);
   const contexto = {
     proyecto: (parametrosUrl.get('proyecto') || '').trim(),
+    proyectoId: (parametrosUrl.get('proyectoId') || '').trim(),
     embed: parametrosUrl.get('embed') === '1',
     vista: parametrosUrl.get('vista') || ''
   };
@@ -20,7 +21,7 @@ Gestor.app = (() => {
   }
 
   function listaModulos(){ return [...modulos.values()]; }
-  function idsRemotos(){ return [...listaModulos().map(m => m.id), 'gastos_config']; }
+  function idsRemotos(){ return [...listaModulos().map(m => m.id), 'gastos_config', 'affine_projects']; }
 
   function ir(id){
     if(!modulos.has(id)) return;

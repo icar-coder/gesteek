@@ -1,5 +1,5 @@
 const HOJA_DATOS = 'GestorData';
-const MODULOS_PERMITIDOS = ['tareas', 'gastos', 'gastos_config', 'imagenes'];
+const MODULOS_PERMITIDOS = ['tareas', 'gastos', 'gastos_config', 'imagenes', 'affine_projects'];
 const CABECERAS = ['modulo', 'bloque', 'contenido', 'actualizado', 'requestId'];
 const TAM_BLOQUE = 40000;
 

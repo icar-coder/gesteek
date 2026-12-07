@@ -224,3 +224,60 @@
   .mov__cuerpo{ flex-basis:calc(100% - 40px) }
   .mov__monto{ margin-left:30px }
 }
+
+.gastos__proyectos-affine,.gastos__plan-proyecto{margin-bottom:14px}
+.gastos__proyectos-cabecera,.gastos__plan-cabecera{
+  display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin-bottom:10px
+}
+.gastos__proyectos-ayuda{margin:4px 0 0;color:var(--suave);font-size:13px;line-height:1.45}
+.gastos__proyectos-estado{min-height:1.4em;color:#ff858a;font-size:12.5px}
+.gastos__proyectos-grid{
+  display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:10px
+}
+.gastos__proyecto-card,.gastos__plan-item{
+  min-width:0;padding:14px;background:var(--panel);border:1px solid var(--borde);
+  border-radius:var(--radio);box-shadow:var(--sombra);
+  backdrop-filter:blur(var(--blur));-webkit-backdrop-filter:blur(var(--blur));
+  animation:gastos-aparecer .28s ease both;
+  transition:transform .22s ease,border-color .22s ease,box-shadow .22s ease
+}
+.gastos__proyecto-card:hover,.gastos__plan-item:hover{
+  transform:translateY(-2px);border-color:rgba(138,154,255,.35);box-shadow:var(--sombra)
+}
+.gastos__proyecto-card{display:flex;flex-direction:column;gap:12px}
+.gastos__proyecto-card h4{margin:0 0 4px;overflow-wrap:anywhere}
+.gastos__proyecto-totales{display:flex;flex-wrap:wrap;gap:10px 24px}
+.gastos__proyecto-totales span{display:grid;gap:2px;color:var(--suave);font-size:12px}
+.gastos__proyecto-totales strong{color:var(--texto);font-size:14px}
+.gastos__proyecto-card button{align-self:flex-start;min-height:38px}
+.gastos__plan-lista{display:grid;gap:9px}
+.gastos__plan-item{
+  display:grid;grid-template-columns:minmax(140px,1fr) minmax(135px,.7fr) minmax(125px,.8fr) auto;
+  align-items:center;gap:12px
+}
+.gastos__plan-item.archivado{opacity:.78}
+.gastos__plan-nombre{display:grid;gap:5px;min-width:0;overflow-wrap:anywhere}
+.gastos__plan-estimacion,.gastos__plan-real{display:grid;gap:5px;color:var(--suave);font-size:12px}
+.gastos__plan-estimacion input{width:100%;min-width:0}
+.gastos__plan-real strong{color:var(--texto);font-size:13px;font-variant-numeric:tabular-nums}
+.gastos__plan-item button{min-height:38px;white-space:nowrap}
+@keyframes gastos-aparecer{
+  from{opacity:0;transform:translateY(7px)}
+  to{opacity:1;transform:translateY(0)}
+}
+@media(max-width:760px){
+  .gastos__plan-item{grid-template-columns:1fr 1fr}
+  .gastos__plan-nombre{grid-column:1/-1}
+  .gastos__plan-item button{grid-column:1/-1;width:100%}
+}
+@media(max-width:480px){
+  .gastos__proyectos-cabecera,.gastos__plan-cabecera{flex-direction:column}
+  .gastos__proyectos-cabecera button,.gastos__plan-cabecera button{width:100%;min-height:42px}
+  .gastos__plan-item{grid-template-columns:1fr}
+  .gastos__plan-nombre,.gastos__plan-item button{grid-column:auto}
+  .gastos__proyecto-card button{align-self:stretch}
+}
+@media(prefers-reduced-motion:reduce){
+  .gastos__proyecto-card,.gastos__plan-item{animation:none;transition:none}
+  .gastos__proyecto-card:hover,.gastos__plan-item:hover{transform:none}
+}

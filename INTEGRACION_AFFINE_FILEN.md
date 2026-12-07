@@ -1,53 +1,71 @@
-# Importar proyectos de AFFiNE a Mi Gestor
+# AFFiNE + Mi Gestor: proyectos, estimaciones y compras
 
-AFFiNE puede seguir siendo la ficha privada del proyecto y Mi Gestor el registro de presupuesto y gastos. La importación es manual, desde la PWA abierta directamente, no desde su Embed dentro de AFFiNE.
+AFFiNE conserva la ficha del proyecto y su lista de elementos. Mi Gestor guarda las estimaciones y compras reales: solo estas compras cuentan como gastos y aparecen en los gráficos. La integración automática usa AFFiNE MCP, un Cloudflare Worker programado y el módulo `affine_projects` de Google Sheets.
 
-## 1. Añade este bloque a la nota de AFFiNE
+## 1. Escribe la nota en AFFiNE
 
-Usa un bloque de texto/código para que las líneas se copien sin cambios. Reemplaza el ejemplo por tus datos:
-
-```text
-Proyecto: Remodelación de cocina
-Presupuesto total: 2500.00 EUR
-
-Gastos:
-Fecha | Descripción | Monto | Categoría
----------- | ---------- | ---------- | ----------
-2026-12-07 | Pintura | 120.00 | Materiales
-2026-12-08 | Mano de obra | 450.00 | Servicios
-```
-
-- Copia solo el bloque al importar.
-- El nombre del proyecto admite hasta 80 caracteres. El presupuesto debe ser mayor que cero y usa EUR.
-- Cada gasto va en una línea: `AAAA-MM-DD | Descripción | Monto | Categoría`. La categoría es opcional; para dejar la fecha vacía usa `| | Descripción | Monto | Categoría |` y se usará la fecha de hoy.
-- Para montos usa punto o coma decimal y hasta dos decimales, sin separadores de miles: `2500.00` o `2500,00`.
-- Las líneas importadas se registran como gastos. Puedes dejar solo `Gastos:` si todavía no tienes gastos que importar.
-
-## 2. Importa el bloque en la PWA
-
-1. Abre [Mi Gestor en GitHub Pages](https://icar-coder.github.io/gesteek/) en una pestaña normal del navegador. No hagas la importación dentro del Embed de AFFiNE: ese iframe puede bloquear el almacenamiento local.
-2. En **Gastos**, pulsa **Importar desde AFFiNE**.
-3. Pega el bloque completo y la URL privada de la nota de AFFiNE.
-4. Revisa el resumen de importación y confirma. La PWA guarda el presupuesto y enlace del proyecto, agrega los gastos y abre su panel.
-
-Después puedes volver directamente al panel del proyecto con una URL como:
+Incluye este bloque en la nota. Usa un ID estable para el proyecto y para cada elemento; no los cambies al renombrarlos:
 
 ```text
-https://icar-coder.github.io/gesteek/?proyecto=Remodelaci%C3%B3n%20de%20cocina&vista=gastos
+#GESTEEK_PROYECTO
+Proyecto: Remodelación del cuarto
+ID: remodelacion-cuarto
+Elementos:
+- [mesa] Mesa
+- [ventilador] Ventilador
+- [pintura] Pintura
 ```
 
-Los movimientos también se sincronizan con Google Sheets si ya configuraste esa conexión. Consulta [CONFIGURAR_GOOGLE_SHEETS.md](./CONFIGURAR_GOOGLE_SHEETS.md).
+- `#GESTEEK_PROYECTO` identifica las notas que debe encontrar el Worker.
+- `Proyecto:` es el nombre que verá la PWA. `ID:` y los IDs entre corchetes son opcionales, pero recomendados para mantener el historial si cambias los nombres.
+- La lista acepta viñetas `-`, `*`, `+` o números. No pongas precios en AFFiNE: las estimaciones y compras se editan en la PWA.
+- Si eliminas un elemento de la nota, la PWA lo conserva como archivado junto a su estimación e historial de compras.
 
-## Qué ocurre al volver a importar
+## 2. Prepara Google Sheets
 
-- El presupuesto y el enlace de referencia del proyecto se actualizan con los valores de la nota.
-- Las líneas idénticas —mismo proyecto, fecha, descripción, monto y categoría— no se duplican, aunque hayas editado el movimiento importado desde la PWA.
-- La importación agrega gastos nuevos; no modifica ni elimina movimientos existentes. Si cambias una línea ya importada en AFFiNE, la PWA la considerará nueva y conservará la anterior. Gestiona los gastos existentes desde la PWA.
-- Puedes añadir a cada gasto un enlace de recibo o archivo compartido de Filen al editarlo. La PWA guarda el enlace, no sube ni descarga el archivo.
+1. Configura Google Apps Script siguiendo [CONFIGURAR_GOOGLE_SHEETS.md](./CONFIGURAR_GOOGLE_SHEETS.md).
+2. Actualiza el despliegue de la aplicación web con el código actual de `google-apps-script/Code.gs`. Debe permitir el módulo `affine_projects`.
+3. Conserva la URL de la aplicación web y el token generado por Apps Script; los necesitarás al configurar el Worker y la PWA.
 
-## Privacidad y límites
+## 3. Configura y despliega el Worker
 
-- La nota puede permanecer privada: copias su bloque y pegas su contenido en Mi Gestor. La PWA no inicia sesión en AFFiNE ni consulta la nota por URL.
-- No encontré una API pública documentada de AFFiNE Cloud para leer notas privadas. No pongas cookies ni credenciales de AFFiNE en el código público de GitHub Pages.
-- El Embed de la PWA dentro de AFFiNE sirve como vista, pero puede no guardar datos si el iframe bloquea `localStorage`; abre Mi Gestor en una pestaña independiente para importar y registrar gastos.
-- Los respaldos con Filen CLI y las notificaciones push requieren una configuración externa; no los ejecuta la PWA.
+El Worker se ejecuta por cron cada 15 minutos. Busca la etiqueta en AFFiNE, lee las notas encontradas y actualiza `affine_projects` en Sheets. No publica una API HTTP para la PWA; por eso no necesita Cloudflare Access. No pongas el token MCP ni el token de Sheets en el repositorio ni en el JavaScript de GitHub Pages.
+
+1. En `cloudflare/affine-sync/wrangler.toml`, reemplaza `AFFINE_WORKSPACE_ID` por el ID de tu espacio de trabajo.
+2. Desde `cloudflare/affine-sync`, configura los valores secretos:
+
+   ```powershell
+   npx wrangler secret put AFFINE_MCP_TOKEN
+   npx wrangler secret put SHEETS_API_URL
+   npx wrangler secret put SHEETS_API_TOKEN
+   ```
+
+   Pega el valor correspondiente cuando Wrangler lo solicite. `SHEETS_API_URL` es la URL `/exec` de Apps Script y `SHEETS_API_TOKEN` es el token que generó ese script.
+3. Despliega desde esa misma carpeta:
+
+   ```powershell
+   npx wrangler deploy
+   ```
+
+4. Revisa los logs del Worker en Cloudflare. El primer ciclo programado puede tardar hasta 15 minutos. Si AFFiNE MCP o Apps Script rechazan una solicitud, el Worker registra el error y no confirma una sincronización parcial.
+
+El Worker conserva proyectos anteriores que ya estaban en Sheets cuando no aparecen en una búsqueda posterior. Esto evita borrarlos por una búsqueda incompleta; eliminar la nota de AFFiNE no borra automáticamente el proyecto guardado en Sheets.
+
+## 4. Conecta la PWA
+
+1. Abre [Mi Gestor en GitHub Pages](https://icar-coder.github.io/gesteek/) en una pestaña independiente.
+2. Pulsa el botón de nube, pega la URL y el token de Apps Script y conecta Google Sheets.
+3. En **Gastos**, pulsa **Actualizar** en la sección **Proyectos AFFiNE** para cargar los datos actuales; luego la PWA también los lee al sincronizar con Sheets.
+4. Abre un proyecto, escribe una estimación por elemento y usa **Registrar compra** para guardar cada costo real. Puedes enlazar una nota de AFFiNE y añadir la URL del recibo o archivo alojado en Filen.
+
+La estimación se guarda separada de los movimientos reales y no afecta los gráficos. Las compras se vinculan al ID del proyecto y del elemento, se conservan aunque el elemento se quite de AFFiNE y sí cuentan en gastos, resúmenes y gráficas.
+
+La conexión a Sheets desde la PWA es independiente de las credenciales privadas del Worker. No compartas el token de Apps Script; en la PWA se guarda en el almacenamiento local del navegador que uses.
+
+## Importación manual alternativa
+
+Si todavía no configuraste el Worker, en **Gastos** pulsa **Importar desde AFFiNE** y pega el bloque de la nota. La importación guarda solo el proyecto y sus elementos en este dispositivo (y en Sheets si ya conectaste la PWA). No importa costos.
+
+## Filen y respaldos
+
+La PWA guarda enlaces de recibos/archivos, no sube ni descarga los documentos a Filen. Para respaldo manual, usa **Exportar** en la PWA y guarda el JSON en Filen. El Worker no realiza respaldos ni sincroniza adjuntos.

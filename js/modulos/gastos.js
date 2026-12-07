@@ -5,35 +5,57 @@
   const contexto = Gestor.app.contexto;
 
   const ID = 'gastos';
-  const CONFIG_KEY = 'gastos.config';
+  const CONFIG_KEY = 'gastos_config';
+  const CONFIG_KEY_ANTERIOR = 'gastos.config';
+  const AFFINE_KEY = 'affine_projects';
   const MONEDA = 'EUR';
   const LOCALE = 'es-ES';
 
   let movimientos = [];
+  let proyectosAffine = [];
   let editandoId = null;
+  let compraPlanificada = null;
   const filtro = { texto:'', tipo:'todos', categoria:'todas', mes:'actual', orden:'reciente' };
   let refs = {};
   let onKey = null;
   let tmrBuscar = null;
 
-  let config = { objetivoAhorro: 20, ultimoAviso: '', presupuestosProyectos: {}, referenciasProyectos: {} };
+  let config = {
+    objetivoAhorro: 20,
+    ultimoAviso: '',
+    presupuestosProyectos: {},
+    referenciasProyectos: {},
+    estimacionesItems: {}
+  };
   let chartEvol = null;
   let chartCat = null;
 
-  const cargar = () => { movimientos = almacen.leer(ID, []) || []; };
+  const cargar = () => {
+    movimientos = almacen.leer(ID, []) || [];
+    proyectosAffine = leerProyectosAffine();
+  };
   const guardar = () => almacen.escribir(ID, movimientos);
   const cargarConfig = () => {
+    const guardada = almacen.leer(CONFIG_KEY, null);
+    const anterior = almacen.leer(CONFIG_KEY_ANTERIOR, {});
     config = Object.assign({
       objetivoAhorro: 20,
       ultimoAviso: '',
       presupuestosProyectos: {},
-      referenciasProyectos: {}
-    }, almacen.leer(CONFIG_KEY, {}));
+      referenciasProyectos: {},
+      estimacionesItems: {}
+    }, guardada === null ? anterior : guardada);
     if(!config.presupuestosProyectos || typeof config.presupuestosProyectos !== 'object' || Array.isArray(config.presupuestosProyectos)){
       config.presupuestosProyectos = {};
     }
     if(!config.referenciasProyectos || typeof config.referenciasProyectos !== 'object' || Array.isArray(config.referenciasProyectos)){
       config.referenciasProyectos = {};
+    }
+    if(!config.estimacionesItems || typeof config.estimacionesItems !== 'object' || Array.isArray(config.estimacionesItems)){
+      config.estimacionesItems = {};
+    }
+    if(guardada === null && Object.keys(anterior).length && !guardarConfig()){
+      throw new Error('No se pudo migrar la configuración anterior de Gastos.');
     }
   };
   const guardarConfig = () => almacen.escribir(CONFIG_KEY, config);
@@ -47,9 +69,79 @@
   };
   const mesDe = (fecha) => (fecha ? String(fecha).slice(0,7) : '');
   const claveProyecto = (valor) => String(valor || '').trim().normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
-  const proyectoCoincide = (movimiento) =>
-    !contexto.proyecto || claveProyecto(movimiento.proyecto) === claveProyecto(contexto.proyecto);
-  const presupuestoProyectoKey = (proyecto) => `proyecto:${proyecto}`;
+
+  function leerProyectosAffine(){
+    const datos = almacen.leer(AFFINE_KEY, { version:1, projects:[] });
+    if(!datos || typeof datos !== 'object' || !Array.isArray(datos.projects)){
+      throw new Error('La lista de proyectos AFFiNE sincronizada tiene un formato inválido.');
+    }
+    const ids = new Set();
+    return datos.projects.map(proyecto => {
+      if(!proyecto || typeof proyecto.id !== 'string' || !proyecto.id ||
+        typeof proyecto.name !== 'string' || !proyecto.name ||
+        !Array.isArray(proyecto.items) || ids.has(proyecto.id)){
+        throw new Error('Un proyecto AFFiNE sincronizado tiene datos inválidos o un ID repetido.');
+      }
+      ids.add(proyecto.id);
+      const itemIds = new Set();
+      const items = proyecto.items.map(item => {
+        if(!item || typeof item.id !== 'string' || !item.id ||
+          typeof item.name !== 'string' || !item.name || itemIds.has(item.id)){
+          throw new Error(`El proyecto "${proyecto.name}" tiene elementos inválidos o IDs repetidos.`);
+        }
+        itemIds.add(item.id);
+        return { id:item.id, name:item.name };
+      });
+      return {
+        id:proyecto.id,
+        name:proyecto.name,
+        docId:typeof proyecto.docId === 'string' ? proyecto.docId : '',
+        noteUrl:urlHttp(proyecto.noteUrl),
+        source:typeof proyecto.source === 'string' ? proyecto.source : 'affine-mcp',
+        items
+      };
+    });
+  }
+
+  function proyectoAffineActual(){
+    if(contexto.proyectoId){
+      const porId = proyectosAffine.find(proyecto => proyecto.id === contexto.proyectoId);
+      if(porId) return porId;
+    }
+    return proyectosAffine.find(proyecto =>
+      claveProyecto(proyecto.name) === claveProyecto(contexto.proyecto)
+    ) || null;
+  }
+
+  function proyectoCoincide(movimiento){
+    if(!contexto.proyecto && !contexto.proyectoId) return true;
+    const proyecto = proyectoAffineActual();
+    if(proyecto && movimiento.affineProjectId){
+      return movimiento.affineProjectId === proyecto.id;
+    }
+    return claveProyecto(movimiento.proyecto) === claveProyecto(proyecto ? proyecto.name : contexto.proyecto);
+  }
+
+  function presupuestoProyectoKey(proyecto){
+    const origen = proyectoAffineActual();
+    return origen ? `affine:${origen.id}` : `proyecto:${proyecto}`;
+  }
+
+  function mostrarEstadoProyecto(mensaje){
+    const estado = refs.planEstado || refs.proyectosEstado || refs.presupuestoEstado;
+    if(estado) estado.textContent = mensaje;
+    else console.error(mensaje);
+  }
+
+  function slugProyecto(valor){
+    return String(valor || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g,'')
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]+/g,'-')
+      .replace(/^-+|-+$/g,'')
+      .slice(0,64);
+  }
 
   function urlHttp(valor){
     if(!valor) return '';
@@ -60,100 +152,71 @@
   }
 
   function parsearImportacionAffine(texto){
+    let marcador = false;
     let proyecto = '';
-    let presupuesto = null;
-    let enGastos = false;
-    const gastos = [];
+    let id = '';
+    let enElementos = false;
+    const elementos = [];
     const lineas = String(texto || '').replace(/\r\n?/g,'\n').split('\n');
 
     for(let i = 0; i < lineas.length; i++){
       let linea = lineas[i].trim();
       if(!linea || /^```/.test(linea)) continue;
-      linea = linea.replace(/^#{1,6}\s*/,'');
+      const contenido = linea.replace(/^#{1,6}\s*/,'');
+      if(/^GESTEEK_PROYECTO$/i.test(contenido)){
+        marcador = true;
+        continue;
+      }
 
-      const nombre = linea.match(/^proyecto\s*:\s*(.+)$/i);
+      const nombre = contenido.match(/^proyecto\s*:\s*(.+)$/i);
       if(nombre){
         proyecto = nombre[1].trim();
         continue;
       }
 
-      const limite = linea.match(/^presupuesto(?:\s+total)?\s*:\s*(.+)$/i);
-      if(limite){
-        const importe = limite[1].replace(/(?:EUR|€)\s*$/i,'').trim().replace(',','.');
-        if(!/^\d+(?:\.\d{1,2})?$/.test(importe) || !Number.isFinite(Number(importe)) || Number(importe) <= 0){
-          throw new Error(`Línea ${i + 1}: el presupuesto debe ser mayor que cero, sin separadores de miles.`);
-        }
-        presupuesto = Number(importe);
+      const idProyecto = contenido.match(/^(?:proyecto\s+)?id\s*:\s*([a-z0-9][a-z0-9_-]{0,63})$/i);
+      if(idProyecto){
+        id = idProyecto[1].toLowerCase();
         continue;
       }
 
-      if(/^gastos?\s*:\s*$/i.test(linea)){
-        enGastos = true;
+      if(/^elementos\s*:\s*$/i.test(contenido)){
+        enElementos = true;
         continue;
       }
 
-      if(!enGastos){
-        throw new Error(`Línea ${i + 1}: no reconozco esta línea. Pega solo el bloque de proyecto y gastos.`);
+      if(!enElementos) continue;
+      if(/^#{1,6}\s+/.test(linea)) break;
+      const elemento = linea.match(/^(?:[-*+]|\d+[.)])\s*(?:\[[ xX]\]\s*)?(?:\[([a-z0-9][a-z0-9_-]{0,63})\]\s*)?(.+?)\s*$/i);
+      if(!elemento){
+        throw new Error(`Línea ${i + 1}: usa "- Nombre" o "- [id] Nombre" en la lista de elementos.`);
       }
-
-      linea = linea.replace(/^[-*]\s*/,'').trim();
-      const separador = linea.replace(/^\|/,'').replace(/\|$/,'').trim();
-      if(/^:?-{3,}:?(\s*\|\s*:?-{3,}:?)*$/.test(separador)) continue;
-      const columnas = linea.split('|').map(valor => valor.trim());
-      if(columnas.length > 1 && columnas[0] === '') columnas.shift();
-      if(columnas.length > 1 && columnas[columnas.length - 1] === '') columnas.pop();
-      if(/^(fecha|date)$/i.test(columnas[0]) && /^(descripci[oó]n|concepto)$/i.test(columnas[1] || '')) continue;
-      if(columnas.length < 3 || columnas.length > 4){
-        throw new Error(`Línea ${i + 1}: usa Fecha | Descripción | Monto | Categoría.`);
+      const nombreElemento = elemento[2].trim();
+      const idElemento = (elemento[1] || slugProyecto(nombreElemento)).toLowerCase();
+      if(!nombreElemento || nombreElemento.length > 120 || !idElemento){
+        throw new Error(`Línea ${i + 1}: escribe un elemento de hasta 120 caracteres.`);
       }
-
-      const fecha = columnas[0] || util.hoyISO();
-      const fechaPartes = fecha.match(/^(\d{4})-(\d{2})-(\d{2})$/);
-      if(!fechaPartes){
-        throw new Error(`Línea ${i + 1}: la fecha debe tener formato AAAA-MM-DD (o quedar vacía para usar hoy).`);
+      if(elementos.some(item => item.id === idElemento)){
+        throw new Error(`Línea ${i + 1}: el ID de elemento "${idElemento}" está repetido.`);
       }
-      const fechaComprobacion = new Date(Number(fechaPartes[1]), Number(fechaPartes[2]) - 1, Number(fechaPartes[3]));
-      if(fechaComprobacion.getFullYear() !== Number(fechaPartes[1]) ||
-        fechaComprobacion.getMonth() !== Number(fechaPartes[2]) - 1 ||
-        fechaComprobacion.getDate() !== Number(fechaPartes[3])){
-        throw new Error(`Línea ${i + 1}: la fecha no existe en el calendario.`);
-      }
-
-      const descripcion = columnas[1];
-      const importe = (columnas[2] || '').replace(',','.');
-      const categoria = columnas[3] || '';
-      if(!descripcion || descripcion.length > 120){
-        throw new Error(`Línea ${i + 1}: escribe una descripción de hasta 120 caracteres.`);
-      }
-      if(!/^\d+(?:\.\d{1,2})?$/.test(importe) || !Number.isFinite(Number(importe)) || Number(importe) <= 0){
-        throw new Error(`Línea ${i + 1}: el monto debe ser mayor que cero, con máximo dos decimales y sin separadores de miles.`);
-      }
-      if(categoria.length > 30){
-        throw new Error(`Línea ${i + 1}: la categoría no puede superar 30 caracteres.`);
-      }
-      gastos.push({ fecha, descripcion, monto:Number(importe), categoria });
+      elementos.push({ id:idElemento, name:nombreElemento });
     }
 
+    if(!marcador) throw new Error('Falta la etiqueta "#GESTEEK_PROYECTO".');
     if(!proyecto || proyecto.length > 80) throw new Error('El nombre del proyecto es obligatorio y no debe superar 80 caracteres.');
-    if(presupuesto === null) throw new Error('Falta la línea "Presupuesto total: ...".');
-    if(!enGastos) throw new Error('Falta el encabezado "Gastos:".');
-    return { proyecto, presupuesto, gastos };
-  }
-
-  function firmaGasto(movimiento){
-    const normalizar = valor => String(valor || '').trim().normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
-    return [
-      claveProyecto(movimiento.proyecto),
-      String(movimiento.tipo || 'gasto'),
-      String(movimiento.fecha || ''),
-      normalizar(movimiento.descripcion),
-      (Number(movimiento.monto) || 0).toFixed(2),
-      normalizar(movimiento.categoria)
-    ].join('|');
+    id = id || slugProyecto(proyecto);
+    if(!id) throw new Error('No se pudo generar un ID para el proyecto.');
+    if(!enElementos || !elementos.length) throw new Error('Añade al menos un elemento bajo "Elementos:".');
+    return { id, name:proyecto, source:'manual', items:elementos };
   }
 
   function proyectoActual(){
-    const encontrado = movimientos.find(m => claveProyecto(m.proyecto) === claveProyecto(contexto.proyecto));
+    const origen = proyectoAffineActual();
+    if(origen) return origen.name;
+    const encontrado = movimientos.find(m =>
+      (contexto.proyectoId && m.affineProjectId === contexto.proyectoId) ||
+      claveProyecto(m.proyecto) === claveProyecto(contexto.proyecto)
+    );
     return encontrado ? String(encontrado.proyecto).trim() : contexto.proyecto;
   }
 
@@ -441,11 +504,233 @@
     }
   }
 
+  function claveEstimacion(proyectoId, elementoId){
+    return `${proyectoId}::${elementoId}`;
+  }
+
+  function estimacionElemento(proyectoId, elementoId){
+    const estimacion = config.estimacionesItems[claveEstimacion(proyectoId,elementoId)];
+    if(!estimacion || typeof estimacion !== 'object') return null;
+    const monto = Number(estimacion.monto);
+    return Number.isFinite(monto) && monto > 0
+      ? { nombre:String(estimacion.nombre || ''), monto }
+      : null;
+  }
+
+  function totalEstimadoProyecto(proyecto){
+    const prefijo = `${proyecto.id}::`;
+    return Object.keys(config.estimacionesItems)
+      .filter(clave => clave.startsWith(prefijo))
+      .reduce((total,clave) => total + (estimacionElemento(proyecto.id,clave.slice(prefijo.length))?.monto || 0),0);
+  }
+
+  function gastosProyectoAffine(proyecto){
+    return movimientos.filter(m => m.tipo === 'gasto' &&
+      (m.affineProjectId === proyecto.id ||
+        (!m.affineProjectId && claveProyecto(m.proyecto) === claveProyecto(proyecto.name)))
+    );
+  }
+
+  function elementosProyectoAffine(proyecto){
+    const elementos = new Map(proyecto.items.map(item => [
+      item.id,
+      { ...item, archivado:false }
+    ]));
+    const prefijo = `${proyecto.id}::`;
+
+    Object.entries(config.estimacionesItems).forEach(([clave, estimacion]) => {
+      if(!clave.startsWith(prefijo) || !estimacion || typeof estimacion !== 'object') return;
+      const id = clave.slice(prefijo.length);
+      if(!elementos.has(id) && typeof estimacion.nombre === 'string' && estimacion.nombre){
+        elementos.set(id,{id,name:estimacion.nombre,archivado:true});
+      }
+    });
+    movimientos.forEach(m => {
+      if(m.affineProjectId !== proyecto.id || !m.affineItemId || elementos.has(m.affineItemId)) return;
+      elementos.set(m.affineItemId,{id:m.affineItemId,name:m.descripcion,archivado:true});
+    });
+    return [...elementos.values()];
+  }
+
+  function comprasElementoAffine(proyecto, elemento){
+    return movimientos.filter(m => m.tipo === 'gasto' &&
+      m.affineProjectId === proyecto.id && m.affineItemId === elemento.id
+    );
+  }
+
+  function navegarProyecto(proyecto){
+    const destino = new URL(location.href);
+    destino.searchParams.set('proyecto',proyecto.name);
+    destino.searchParams.set('proyectoId',proyecto.id);
+    destino.searchParams.set('vista','gastos');
+    destino.searchParams.delete('embed');
+    location.assign(destino.href);
+  }
+
+  function volverAProyectos(){
+    const destino = new URL(location.href);
+    destino.searchParams.delete('proyecto');
+    destino.searchParams.delete('proyectoId');
+    destino.searchParams.set('vista','gastos');
+    destino.searchParams.delete('embed');
+    location.assign(destino.href);
+  }
+
+  async function actualizarProyectosAffine(){
+    refs.proyectosActualizar.disabled = true;
+    refs.proyectosEstado.textContent = 'Actualizando desde Google Sheets…';
+    try{
+      if(!Gestor.sheets.configurado()){
+        throw new Error('Conecta Google Sheets para cargar los proyectos sincronizados por Cloudflare.');
+      }
+      const correcto = await almacen.sincronizarRemoto([AFFINE_KEY]);
+      if(!correcto) throw new Error('No se pudieron actualizar los proyectos desde Google Sheets.');
+      proyectosAffine = leerProyectosAffine();
+      pintar();
+    }catch(error){
+      refs.proyectosEstado.textContent = error.message;
+    }finally{
+      if(refs.proyectosActualizar) refs.proyectosActualizar.disabled = false;
+    }
+  }
+
+  function pintarProyectosAffine(){
+    const cont = refs.proyectosAffine;
+    if(!cont) return;
+    cont.hidden = !!(contexto.proyecto || contexto.proyectoId);
+    vaciar(cont);
+    if(cont.hidden) return;
+
+    const cabecera = el('div',{class:'gastos__proyectos-cabecera'},
+      el('div',{},
+        el('h3',{class:'gastos__sub',texto:'Proyectos AFFiNE'}),
+        el('p',{class:'gastos__proyectos-ayuda',texto:'AFFiNE aporta la lista; aquí gestionas estimaciones y compras reales.'})
+      ),
+      el('button',{type:'button',texto:'Actualizar',onclick:actualizarProyectosAffine})
+    );
+    const estado = el('div',{class:'gastos__proyectos-estado',role:'status','aria-live':'polite'});
+    refs.proyectosActualizar = cabecera.querySelector('button');
+    refs.proyectosEstado = estado;
+    cont.append(cabecera,estado);
+
+    if(!proyectosAffine.length){
+      cont.append(el('div',{class:'vacio',texto:'Aún no hay proyectos sincronizados. Configura Google Sheets y el Worker de AFFiNE.'}));
+      return;
+    }
+
+    const tarjetas = el('div',{class:'gastos__proyectos-grid'});
+    proyectosAffine.slice().sort((a,b)=>a.name.localeCompare(b.name,'es')).forEach(proyecto => {
+      const estimado = totalEstimadoProyecto(proyecto);
+      const gastado = gastosProyectoAffine(proyecto).reduce((total,m)=>total + (Number(m.monto)||0),0);
+      tarjetas.append(el('article',{class:'gastos__proyecto-card'},
+        el('div',{},
+          el('h4',{texto:proyecto.name}),
+          el('span',{class:'gastos__importacion-ayuda',texto:`${proyecto.items.length} elementos`})
+        ),
+        el('div',{class:'gastos__proyecto-totales'},
+          el('span',{},el('small',{texto:'Estimado'}),el('strong',{texto:formatoMonto(estimado)})),
+          el('span',{},el('small',{texto:'Gastado'}),el('strong',{texto:formatoMonto(gastado)}))
+        ),
+        el('button',{type:'button',class:'primario',texto:'Abrir proyecto',onclick:()=>navegarProyecto(proyecto)})
+      ));
+    });
+    cont.append(tarjetas);
+  }
+
+  function pintarPlanProyecto(){
+    const cont = refs.planProyecto;
+    const proyecto = proyectoAffineActual();
+    if(!cont || !proyecto){
+      if(cont) cont.hidden = true;
+      return;
+    }
+    cont.hidden = false;
+    vaciar(cont);
+    const elementos = elementosProyectoAffine(proyecto);
+    cont.append(
+      el('div',{class:'gastos__plan-cabecera'},
+        el('div',{},
+          el('h3',{class:'gastos__sub',texto:'Plan del proyecto'}),
+          el('p',{class:'gastos__proyectos-ayuda',texto:'Las estimaciones no cuentan como gastos. Solo las compras registradas aparecen en los gráficos.'})
+        ),
+        el('button',{type:'button',texto:'Todos los proyectos',onclick:volverAProyectos})
+      ),
+      el('div',{class:'gastos__proyectos-estado',role:'status','aria-live':'polite'})
+    );
+    refs.planEstado = cont.querySelector('.gastos__proyectos-estado');
+    if(!elementos.length){
+      cont.append(el('div',{class:'vacio',texto:'La nota de AFFiNE no tiene elementos en su lista.'}));
+      return;
+    }
+
+    const lista = el('div',{class:'gastos__plan-lista'});
+    elementos.forEach(elemento => {
+      const clave = claveEstimacion(proyecto.id,elemento.id);
+      const estimacion = estimacionElemento(proyecto.id,elemento.id);
+      const compras = comprasElementoAffine(proyecto,elemento);
+      const totalReal = compras.reduce((total,m)=>total + (Number(m.monto)||0),0);
+      const estimacionInput = el('input',{
+        type:'number',min:'0',step:'0.01',
+        value:estimacion ? estimacion.monto : '',
+        placeholder:'Sin estimación',
+        'aria-label':`Estimación para ${elemento.name}`
+      });
+      estimacionInput.addEventListener('change',()=>{
+        const valor = estimacionInput.value.trim() ? Number(estimacionInput.value) : 0;
+        if(!Number.isFinite(valor) || valor < 0){
+          estimacionInput.setCustomValidity('Introduce un importe estimado igual o mayor que cero.');
+          estimacionInput.reportValidity();
+          return;
+        }
+        estimacionInput.setCustomValidity('');
+        const anterior = config.estimacionesItems[clave];
+        if(valor > 0){
+          config.estimacionesItems[clave] = { nombre:elemento.name, monto:valor };
+        }else{
+          delete config.estimacionesItems[clave];
+        }
+        if(!guardarConfig()){
+          if(anterior === undefined) delete config.estimacionesItems[clave];
+          else config.estimacionesItems[clave] = anterior;
+          estimacionInput.value = anterior && Number(anterior.monto) > 0 ? anterior.monto : '';
+          mostrarEstadoProyecto('No se pudo guardar la estimación en este dispositivo.');
+          return;
+        }
+        pintar();
+      });
+      const resumenReal = compras.length
+        ? `${formatoMonto(totalReal)} · ${compras.length} compra${compras.length === 1 ? '' : 's'}`
+        : 'Sin compras';
+      lista.append(el('article',{class:`gastos__plan-item${elemento.archivado ? ' archivado' : ''}`},
+        el('div',{class:'gastos__plan-nombre'},
+          el('strong',{texto:elemento.name}),
+          elemento.archivado ? el('span',{class:'tag',texto:'Ya no está en AFFiNE'}) : null
+        ),
+        el('label',{class:'gastos__plan-estimacion'},
+          el('span',{texto:'Estimado (€)'}),
+          estimacionInput
+        ),
+        el('div',{class:'gastos__plan-real'},
+          el('small',{texto:'Costo real'}),
+          el('strong',{texto:resumenReal})
+        ),
+        el('button',{
+          type:'button',
+          texto:compras.length ? 'Añadir compra real' : 'Registrar compra',
+          onclick:()=>abrirCompraProyecto(proyecto,elemento)
+        })
+      ));
+    });
+    cont.append(lista);
+  }
+
   /* ---------- Render ---------- */
   function pintar(){
     const { lista, stats, selCat, selMes, datalist, datalistProyecto, catResumen, ahorro, presupuestoProyecto } = refs;
     if(!lista) return;
 
+    pintarProyectosAffine();
+    pintarPlanProyecto();
     const cats = categoriasDisponibles();
     vaciar(selCat);
     selCat.append(el('option',{value:'todas',texto:'Todas las categorías'}));
@@ -465,7 +750,10 @@
     vaciar(datalist);
     cats.forEach(c => datalist.append(el('option',{value:c})));
     vaciar(datalistProyecto);
-    [...new Set(movimientos.map(m => String(m.proyecto || '').trim()).filter(Boolean))]
+    [...new Set([
+      ...movimientos.map(m => String(m.proyecto || '').trim()),
+      ...proyectosAffine.map(proyecto => proyecto.name)
+    ].filter(Boolean))]
       .sort((a,b)=>a.localeCompare(b,'es'))
       .forEach(p => datalistProyecto.append(el('option',{value:p})));
 
@@ -481,7 +769,7 @@
 
     // tasa de ahorro (período filtrado)
     const tasa = tasaAhorro(r.ingresos, r.gastos);
-    if(contexto.proyecto){
+    if(contexto.proyecto || contexto.proyectoId){
       ahorro.hidden = true;
       pintarPresupuestoProyecto();
     }else{
@@ -515,10 +803,11 @@
     if(!vis.length){
       const v = el('div',{class:'vacio'});
       const tieneMovimientosProyecto = movimientos.some(proyectoCoincide);
-      v.append(el('div',{texto: movimientos.length && (tieneMovimientosProyecto || !contexto.proyecto)
+      const estaEnProyecto = contexto.proyecto || contexto.proyectoId;
+      v.append(el('div',{texto: movimientos.length && (tieneMovimientosProyecto || !estaEnProyecto)
         ? '🔍 Nada coincide' : '💸 Todavía no hay movimientos'}));
-      const ayuda = contexto.proyecto && !tieneMovimientosProyecto
-        ? 'Añade el primer movimiento de este proyecto con "+ Nuevo".'
+      const ayuda = estaEnProyecto && !tieneMovimientosProyecto
+        ? 'Añade el primer costo real desde la lista de elementos o con "+ Nuevo".'
         : movimientos.length ? 'Cambia los filtros.' : 'Pulsa "+ Nuevo" para empezar.';
       v.append(el('div',{style:'margin-top:6px;font-size:13px',texto:ayuda}));
       lista.append(v);
@@ -599,18 +888,50 @@
 
   function pintarPresupuestoProyecto(){
     const cont = refs.presupuestoProyecto;
-    if(!cont || !contexto.proyecto) return;
+    if(!cont || (!contexto.proyecto && !contexto.proyectoId)) return;
     cont.hidden = false;
     vaciar(cont);
 
     const proyecto = proyectoActual();
+    const origen = proyectoAffineActual();
     const clave = presupuestoProyectoKey(proyecto);
-    const referenciaProyecto = urlHttp(config.referenciasProyectos[clave]);
-    const presupuesto = Math.max(0, Number(config.presupuestosProyectos[clave]) || 0);
+    const claveAnterior = `proyecto:${proyecto}`;
+    if(origen && clave !== claveAnterior){
+      const configAnterior = {
+        ...config,
+        presupuestosProyectos:{...config.presupuestosProyectos},
+        referenciasProyectos:{...config.referenciasProyectos}
+      };
+      let migrado = false;
+      if(config.presupuestosProyectos[clave] === undefined && config.presupuestosProyectos[claveAnterior] !== undefined){
+        config.presupuestosProyectos[clave] = config.presupuestosProyectos[claveAnterior];
+        delete config.presupuestosProyectos[claveAnterior];
+        migrado = true;
+      }
+      if(config.referenciasProyectos[clave] === undefined && config.referenciasProyectos[claveAnterior] !== undefined){
+        config.referenciasProyectos[clave] = config.referenciasProyectos[claveAnterior];
+        delete config.referenciasProyectos[claveAnterior];
+        migrado = true;
+      }
+      if(migrado && !guardarConfig()){
+        config = configAnterior;
+        mostrarEstadoProyecto('No se pudieron migrar los datos anteriores del proyecto.');
+      }
+    }
+    const clavePresupuestoActual = config.presupuestosProyectos[clave] === undefined && origen &&
+      config.presupuestosProyectos[claveAnterior] !== undefined ? claveAnterior : clave;
+    const claveReferenciaActual = config.referenciasProyectos[clave] === undefined && origen &&
+      config.referenciasProyectos[claveAnterior] !== undefined ? claveAnterior : clave;
+    const referenciaProyecto = urlHttp(config.referenciasProyectos[claveReferenciaActual]);
+    const presupuesto = Math.max(0, Number(config.presupuestosProyectos[clavePresupuestoActual]) || 0);
     const gastado = movimientos.reduce((total, m) => {
-      if(m.tipo !== 'gasto' || claveProyecto(m.proyecto) !== claveProyecto(proyecto)) return total;
+      if(m.tipo !== 'gasto') return total;
+      if(origen && m.affineProjectId
+        ? m.affineProjectId !== origen.id
+        : claveProyecto(m.proyecto) !== claveProyecto(proyecto)) return total;
       return total + (Number(m.monto) || 0);
     }, 0);
+    const estimado = origen ? totalEstimadoProyecto(origen) : 0;
     const restante = presupuesto ? presupuesto - gastado : null;
     const porcentaje = presupuesto ? gastado / presupuesto * 100 : 0;
     const estado = presupuesto && porcentaje >= 100 ? 'mal' : presupuesto && porcentaje >= 80 ? 'aviso' : 'ok';
@@ -629,15 +950,24 @@
         return;
       }
       input.setCustomValidity('');
+      const presupuestosAnteriores = { ...config.presupuestosProyectos };
       if(valor > 0) config.presupuestosProyectos[clave] = valor;
       else delete config.presupuestosProyectos[clave];
-      guardarConfig();
+      delete config.presupuestosProyectos[claveAnterior];
+      if(!guardarConfig()){
+        config.presupuestosProyectos = presupuestosAnteriores;
+        input.value = presupuesto || '';
+        mostrarEstadoProyecto('No se pudo guardar el presupuesto en este dispositivo.');
+        return;
+      }
       pintar();
     });
 
     const barra = el('div',{class:'gastos__presupuesto-track'},
       el('div',{class:`gastos__presupuesto-fill ${estado}`,style:`width:${Math.min(100,Math.max(0,porcentaje))}%`})
     );
+    const estadoGuardado = el('div',{class:'gastos__proyectos-estado',role:'status','aria-live':'polite'});
+    refs.presupuestoEstado = estadoGuardado;
     cont.append(
       el('div',{class:`gastos__presupuesto-card ${estado}`},
         el('div',{class:'gastos__presupuesto-cab'},
@@ -657,9 +987,11 @@
         barra,
         el('div',{class:'gastos__presupuesto-resumen'},
           el('span',{},el('small',{texto:'Gastado'}),el('strong',{texto:formatoMonto(gastado)})),
+          origen ? el('span',{},el('small',{texto:'Estimado'}),el('strong',{texto:formatoMonto(estimado)})) : null,
           el('span',{},el('small',{texto:'Disponible'}),el('strong',{texto:restante === null ? '—' : formatoMonto(restante)})),
           el('span',{class:'gastos__presupuesto-porcentaje',texto:presupuesto ? `${porcentaje.toFixed(1)}% utilizado` : 'Define un límite para controlar el proyecto'})
-        )
+        ),
+        estadoGuardado
       )
     );
   }
@@ -713,12 +1045,16 @@
 
   function abrirNuevo(){
     editandoId = null;
+    compraPlanificada = null;
     refs.form.reset();
+    refs.movimientoEstado.textContent = '';
+    refs.tipo.disabled = false;
     refs.urlReferencia.setCustomValidity('');
     refs.urlAdjunto.setCustomValidity('');
     refs.dlgTitulo.textContent = 'Nuevo movimiento';
+    refs.monto.placeholder = '0,00';
     refs.tipo.value = 'gasto';
-    const proyecto = contexto.proyecto ? proyectoActual() : '';
+    const proyecto = (contexto.proyecto || contexto.proyectoId) ? proyectoActual() : '';
     refs.proyecto.value = proyecto;
     refs.fecha.value = util.hoyISO();
     refs.urlReferencia.value = proyecto
@@ -728,12 +1064,28 @@
     setTimeout(()=>refs.monto?.focus(),50);
   }
 
+  function abrirCompraProyecto(proyecto, elemento){
+    abrirNuevo();
+    compraPlanificada = { projectId:proyecto.id, itemId:elemento.id };
+    refs.dlgTitulo.textContent = 'Registrar costo real';
+    refs.tipo.disabled = true;
+    refs.tipo.value = 'gasto';
+    refs.descripcion.value = elemento.name;
+    refs.proyecto.value = proyecto.name;
+    refs.monto.value = '';
+    refs.monto.placeholder = 'Costo real';
+  }
+
   function abrirEdicion(id){
     const m = movimientos.find(x=>x.id===id); if(!m) return;
     editandoId = id;
+    compraPlanificada = null;
+    refs.movimientoEstado.textContent = '';
+    refs.tipo.disabled = false;
     refs.urlReferencia.setCustomValidity('');
     refs.urlAdjunto.setCustomValidity('');
     refs.dlgTitulo.textContent = 'Editar';
+    refs.monto.placeholder = '0,00';
     refs.tipo.value = m.tipo || 'gasto';
     refs.monto.value = m.monto || '';
     refs.descripcion.value = m.descripcion || '';
@@ -747,40 +1099,9 @@
     setTimeout(()=>refs.monto?.focus(),50);
   }
 
-  function gastosNuevosImportados(importacion, referencia){
-    const existentes = new Map();
-    movimientos.forEach(m => {
-      if(claveProyecto(m.proyecto) !== claveProyecto(importacion.proyecto)) return;
-      const firma = m.origenAffine || (m.tipo === 'gasto' ? firmaGasto(m) : '');
-      if(!firma) return;
-      existentes.set(firma,(existentes.get(firma) || 0) + 1);
-    });
-
-    const ocurrencias = new Map();
-    const nuevos = [];
-    for(const gasto of importacion.gastos){
-      const movimiento = { ...gasto, proyecto:importacion.proyecto, tipo:'gasto' };
-      const firma = firmaGasto(movimiento);
-      const ocurrencia = ocurrencias.get(firma) || 0;
-      ocurrencias.set(firma,ocurrencia + 1);
-      if(ocurrencia < (existentes.get(firma) || 0)) continue;
-      nuevos.push({
-        id:util.uid(),
-        ...movimiento,
-        origenAffine:firma,
-        notas:'',
-        urlReferencia:referencia,
-        urlAdjunto:'',
-        creada:Date.now()
-      });
-    }
-    return nuevos;
-  }
-
   function abrirImportacionAffine(){
     refs.formImportacion.reset();
     refs.importacionEstado.textContent = '';
-    refs.importacionUrl.setCustomValidity('');
     refs.dlgImportacion.showModal();
   }
 
@@ -791,14 +1112,6 @@
       return;
     }
 
-    const referencia = urlHttp(refs.importacionUrl.value);
-    if(!referencia){
-      refs.importacionUrl.setCustomValidity('Introduce el enlace HTTP o HTTPS de la nota AFFiNE.');
-      refs.importacionUrl.reportValidity();
-      return;
-    }
-    refs.importacionUrl.setCustomValidity('');
-
     let importacion;
     try{
       importacion = parsearImportacionAffine(refs.importacionTexto.value);
@@ -807,52 +1120,38 @@
       return;
     }
 
-    const nuevos = gastosNuevosImportados(importacion,referencia);
-    const repetidos = importacion.gastos.length - nuevos.length;
     const confirmar = [
-      `Proyecto: ${importacion.proyecto}`,
-      `Presupuesto total: ${formatoMonto(importacion.presupuesto)}`,
-      `Gastos nuevos: ${nuevos.length}`,
-      `Líneas ya importadas (sin duplicar): ${repetidos}`,
+      `Proyecto: ${importacion.name}`,
+      `Elementos: ${importacion.items.length}`,
       '',
-      'La importación agrega gastos; no modifica ni elimina movimientos existentes.'
+      'Esto solo importa la lista. Los costos estimados y reales se gestionan en la PWA.'
     ].join('\n');
     if(!window.confirm(confirmar)) return;
 
-    const clave = presupuestoProyectoKey(importacion.proyecto);
-    const configAnterior = config;
-    const movimientosAnteriores = movimientos;
-    const configNueva = {
-      ...config,
-      presupuestosProyectos: {
-        ...config.presupuestosProyectos,
-        [clave]:importacion.presupuesto
-      },
-      referenciasProyectos: {
-        ...config.referenciasProyectos,
-        [clave]:referencia
-      }
+    const previo = proyectosAffine.find(proyecto => proyecto.id === importacion.id);
+    const proyecto = {
+      ...(previo || {}),
+      ...importacion,
+      source:previo && previo.source === 'affine-mcp' ? 'affine-mcp' : 'manual'
     };
-    config = configNueva;
-    movimientos = [...movimientos,...nuevos];
-
-    const movimientosGuardados = guardar();
-    const configGuardada = guardarConfig();
-    if(!movimientosGuardados || !configGuardada){
-      config = configAnterior;
-      movimientos = movimientosAnteriores;
-      const rollback = [];
-      if(movimientosGuardados) rollback.push(almacen.escribir(ID,movimientosAnteriores));
-      if(configGuardada) rollback.push(almacen.escribir(CONFIG_KEY,configAnterior));
-      const rollbackCorrecto = rollback.every(Boolean);
-      refs.importacionEstado.textContent = rollbackCorrecto
-        ? 'No se pudo guardar la importación; los datos anteriores se conservaron.'
-        : 'No se pudo guardar la importación ni restaurar todos los datos. Revisa la app antes de volver a importar.';
+    const proyectosNuevos = [
+      ...proyectosAffine.filter(item => item.id !== proyecto.id),
+      proyecto
+    ];
+    const datosNuevos = {
+      version:1,
+      updatedAt:new Date().toISOString(),
+      projects:proyectosNuevos
+    };
+    if(!almacen.escribir(AFFINE_KEY,datosNuevos)){
+      refs.importacionEstado.textContent = 'No se pudo guardar la lista del proyecto en este dispositivo.';
       return;
     }
+    proyectosAffine = leerProyectosAffine();
 
     const destino = new URL(location.href);
-    destino.searchParams.set('proyecto',importacion.proyecto);
+    destino.searchParams.set('proyecto',proyecto.name);
+    destino.searchParams.set('proyectoId',proyecto.id);
     destino.searchParams.set('vista','gastos');
     destino.searchParams.delete('embed');
     location.assign(destino.href);
@@ -884,6 +1183,8 @@
     );
 
     const stats      = el('section',{class:'stats'});
+    const proyectosPanel = el('section',{class:'gastos__proyectos-affine'});
+    const planProyecto = el('section',{class:'gastos__plan-proyecto',hidden:true});
     const ahorro     = el('section',{class:'gastos__ahorro'});
     const graficas   = el('section',{class:'gastos__graficas'},
       el('div',{class:'gastos__chart-card'},
@@ -916,36 +1217,29 @@
       proyecto,
       datalistProyecto
     );
-    proyecto.readOnly = !!contexto.proyecto;
-    proyectoCampo.hidden = !!contexto.proyecto;
+    proyecto.readOnly = !!(contexto.proyecto || contexto.proyectoId);
+    proyectoCampo.hidden = !!(contexto.proyecto || contexto.proyectoId);
     const fecha = el('input',{type:'date'});
     const notas = el('textarea',{maxlength:'1000',placeholder:'Notas opcionales…'});
     const urlReferencia = el('input',{id:'g-url-referencia',type:'text',inputmode:'url',autocomplete:'url',maxlength:'2048',placeholder:'https://affine.example/...'});
     const urlAdjunto = el('input',{id:'g-url-adjunto',type:'text',inputmode:'url',autocomplete:'url',maxlength:'2048',placeholder:'https://filen.io/...'});
+    const movimientoEstado = el('div',{class:'gastos__importacion-estado',role:'status','aria-live':'polite'});
     const presupuestoProyecto = el('section',{class:'gastos__presupuesto-proyecto',hidden:true});
     const dlgImportacion = el('dialog',{id:'g-importacion-affine'});
     const formImportacion = el('form',{class:'form'});
     const importacionTexto = el('textarea',{
       id:'g-importacion-texto',rows:'10',maxlength:'30000',required:'true',
-      placeholder:'Proyecto: Remodelación de cocina\nPresupuesto total: 2500.00 EUR\n\nGastos:\nFecha | Descripción | Monto | Categoría\n---------- | ---------- | ---------- | ----------\n2026-12-07 | Pintura | 120.00 | Materiales'
-    });
-    const importacionUrl = el('input',{
-      id:'g-importacion-url',type:'text',inputmode:'url',autocomplete:'url',maxlength:'2048',required:'true',
-      placeholder:'https://app.affine.pro/...'
+      placeholder:'#GESTEEK_PROYECTO\nProyecto: Remodelación del cuarto\nID: remodelacion-cuarto\nElementos:\n- [mesa] Mesa\n- [ventilador] Ventilador\n- [pintura] Pintura'
     });
     const importacionEstado = el('div',{class:'gastos__importacion-estado',role:'status','aria-live':'polite'});
 
     formImportacion.append(
       el('h2',{style:'font-size:17px',texto:'Importar proyecto desde AFFiNE'}),
-      el('p',{class:'gastos__importacion-ayuda',texto:'Pega solo el bloque de datos de tu nota. Usa fechas AAAA-MM-DD y montos sin separadores de miles. Se importan los gastos; las líneas idénticas no se duplican.'}),
-      el('pre',{class:'gastos__importacion-ejemplo',texto:'Proyecto: Remodelación de cocina\nPresupuesto total: 2500.00 EUR\n\nGastos:\nFecha | Descripción | Monto | Categoría\n---------- | ---------- | ---------- | ----------\n2026-12-07 | Pintura | 120.00 | Materiales\n2026-12-08 | Mano de obra | 450.00 | Servicios'}),
+      el('p',{class:'gastos__importacion-ayuda',texto:'Pega la plantilla de la nota. Solo se importa el nombre y la lista; estimaciones y compras reales permanecen en la PWA.'}),
+      el('pre',{class:'gastos__importacion-ejemplo',texto:'#GESTEEK_PROYECTO\nProyecto: Remodelación del cuarto\nID: remodelacion-cuarto\nElementos:\n- [mesa] Mesa\n- [ventilador] Ventilador\n- [pintura] Pintura'}),
       el('div',{class:'campo'},
         el('label',{for:'g-importacion-texto',texto:'Bloque de la nota'}),
         importacionTexto
-      ),
-      el('div',{class:'campo'},
-        el('label',{for:'g-importacion-url',texto:'Enlace privado de la nota AFFiNE'}),
-        importacionUrl
       ),
       importacionEstado,
       el('div',{class:'pie'},
@@ -972,6 +1266,7 @@
       ),
       el('div',{class:'campo'}, el('label',{for:'g-url-adjunto',texto:'URL del archivo o recibo (Filen)'}), urlAdjunto),
       el('div',{class:'campo'}, el('label',{texto:'Notas'}), notas),
+      movimientoEstado,
       el('div',{class:'pie'},
         el('button',{type:'button',texto:'Cancelar',onclick:()=>dlg.close()}),
         el('button',{type:'submit',class:'primario',texto:'Guardar'})
@@ -979,12 +1274,17 @@
     );
     dlg.append(form);
 
-    contenedor.append(cab, barra, stats, presupuestoProyecto, ahorro, graficas, catResumen, lista, dlg, dlgImportacion);
+    contenedor.append(
+      cab, barra, stats, proyectosPanel, planProyecto,
+      presupuestoProyecto, ahorro, graficas, catResumen, lista, dlg, dlgImportacion
+    );
 
     refs = {
       dlg, form, dlgTitulo, tipo, monto, descripcion, categoria, proyecto, fecha, notas,
+      movimientoEstado,
       urlReferencia, urlAdjunto, lista, stats, catResumen, ahorro, presupuestoProyecto,
-      dlgImportacion, formImportacion, importacionTexto, importacionUrl, importacionEstado,
+      proyectosAffine:proyectosPanel, planProyecto,
+      dlgImportacion, formImportacion, importacionTexto, importacionEstado,
       datalist, datalistProyecto,
       canvasEvol: graficas.querySelector('#g-chart-evol'),
       canvasCat:  graficas.querySelector('#g-chart-cat'),
@@ -1021,7 +1321,7 @@
         monto: parseFloat(monto.value),
         descripcion: descripcion.value.trim(),
         categoria: categoria.value.trim(),
-        proyecto: contexto.proyecto ? proyectoActual() : proyecto.value.trim(),
+        proyecto: (contexto.proyecto || contexto.proyectoId) ? proyectoActual() : proyecto.value.trim(),
         fecha: fecha.value,
         notas: notas.value.trim(),
         urlReferencia: referencia,
@@ -1030,18 +1330,48 @@
       if(!datos.descripcion){ descripcion.focus(); return; }
       if(!isFinite(datos.monto) || datos.monto <= 0){ monto.focus(); return; }
 
+      let movimientoEditado = null;
+      let movimientoAnterior = null;
+      let movimientoNuevo = null;
       if(editandoId){
         const it = movimientos.find(x=>x.id===editandoId);
-        if(it) Object.assign(it, datos);
+        if(it){
+          movimientoEditado = it;
+          movimientoAnterior = { ...it };
+          const proyectoAnterior = it.proyecto;
+          const afinidad = { projectId:it.affineProjectId, itemId:it.affineItemId };
+          Object.assign(it, datos);
+          if(afinidad.projectId && claveProyecto(proyectoAnterior) !== claveProyecto(datos.proyecto) &&
+            contexto.proyectoId !== afinidad.projectId){
+            delete it.affineProjectId;
+            delete it.affineItemId;
+          }
+        }
       } else {
-        movimientos.push({ id: util.uid(), ...datos, creada: Date.now() });
+        movimientoNuevo = {
+          id: util.uid(),
+          ...datos,
+          ...(compraPlanificada ? {
+            affineProjectId:compraPlanificada.projectId,
+            affineItemId:compraPlanificada.itemId
+          } : {}),
+          creada: Date.now()
+        };
+        movimientos.push(movimientoNuevo);
       }
-      guardar(); dlg.close(); pintar();
-      if(!contexto.proyecto) comprobarObjetivo();
+      if(!guardar()){
+        if(movimientoEditado && movimientoAnterior) Object.assign(movimientoEditado,movimientoAnterior);
+        if(movimientoNuevo) movimientos = movimientos.filter(m => m.id !== movimientoNuevo.id);
+        refs.movimientoEstado.textContent = 'No se pudo guardar el movimiento en este dispositivo. Revisa el almacenamiento y vuelve a intentarlo.';
+        return;
+      }
+      compraPlanificada = null;
+      refs.monto.placeholder = '0,00';
+      dlg.close(); pintar();
+      if(!contexto.proyecto && !contexto.proyectoId) comprobarObjetivo();
     });
 
     formImportacion.addEventListener('submit',importarDesdeAffine);
-    importacionUrl.addEventListener('input',()=>importacionUrl.setCustomValidity(''));
 
     [urlReferencia,urlAdjunto].forEach(input => input.addEventListener('input', () => input.setCustomValidity('')));
 
