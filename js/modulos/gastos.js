@@ -16,16 +16,24 @@
   let onKey = null;
   let tmrBuscar = null;
 
-  let config = { objetivoAhorro: 20, ultimoAviso: '', presupuestosProyectos: {} };
+  let config = { objetivoAhorro: 20, ultimoAviso: '', presupuestosProyectos: {}, referenciasProyectos: {} };
   let chartEvol = null;
   let chartCat = null;
 
   const cargar = () => { movimientos = almacen.leer(ID, []) || []; };
   const guardar = () => almacen.escribir(ID, movimientos);
   const cargarConfig = () => {
-    config = Object.assign({ objetivoAhorro: 20, ultimoAviso: '', presupuestosProyectos: {} }, almacen.leer(CONFIG_KEY, {}));
+    config = Object.assign({
+      objetivoAhorro: 20,
+      ultimoAviso: '',
+      presupuestosProyectos: {},
+      referenciasProyectos: {}
+    }, almacen.leer(CONFIG_KEY, {}));
     if(!config.presupuestosProyectos || typeof config.presupuestosProyectos !== 'object' || Array.isArray(config.presupuestosProyectos)){
       config.presupuestosProyectos = {};
+    }
+    if(!config.referenciasProyectos || typeof config.referenciasProyectos !== 'object' || Array.isArray(config.referenciasProyectos)){
+      config.referenciasProyectos = {};
     }
   };
   const guardarConfig = () => almacen.escribir(CONFIG_KEY, config);
@@ -49,6 +57,99 @@
       const url = new URL(String(valor).trim());
       return !url.username && !url.password && (url.protocol === 'https:' || url.protocol === 'http:') ? url.href : '';
     }catch(e){ return ''; }
+  }
+
+  function parsearImportacionAffine(texto){
+    let proyecto = '';
+    let presupuesto = null;
+    let enGastos = false;
+    const gastos = [];
+    const lineas = String(texto || '').replace(/\r\n?/g,'\n').split('\n');
+
+    for(let i = 0; i < lineas.length; i++){
+      let linea = lineas[i].trim();
+      if(!linea || /^```/.test(linea)) continue;
+      linea = linea.replace(/^#{1,6}\s*/,'');
+
+      const nombre = linea.match(/^proyecto\s*:\s*(.+)$/i);
+      if(nombre){
+        proyecto = nombre[1].trim();
+        continue;
+      }
+
+      const limite = linea.match(/^presupuesto(?:\s+total)?\s*:\s*(.+)$/i);
+      if(limite){
+        const importe = limite[1].replace(/(?:EUR|€)\s*$/i,'').trim().replace(',','.');
+        if(!/^\d+(?:\.\d{1,2})?$/.test(importe) || !Number.isFinite(Number(importe)) || Number(importe) <= 0){
+          throw new Error(`Línea ${i + 1}: el presupuesto debe ser mayor que cero, sin separadores de miles.`);
+        }
+        presupuesto = Number(importe);
+        continue;
+      }
+
+      if(/^gastos?\s*:\s*$/i.test(linea)){
+        enGastos = true;
+        continue;
+      }
+
+      if(!enGastos){
+        throw new Error(`Línea ${i + 1}: no reconozco esta línea. Pega solo el bloque de proyecto y gastos.`);
+      }
+
+      linea = linea.replace(/^[-*]\s*/,'').trim();
+      const separador = linea.replace(/^\|/,'').replace(/\|$/,'').trim();
+      if(/^:?-{3,}:?(\s*\|\s*:?-{3,}:?)*$/.test(separador)) continue;
+      const columnas = linea.split('|').map(valor => valor.trim());
+      if(columnas.length > 1 && columnas[0] === '') columnas.shift();
+      if(columnas.length > 1 && columnas[columnas.length - 1] === '') columnas.pop();
+      if(/^(fecha|date)$/i.test(columnas[0]) && /^(descripci[oó]n|concepto)$/i.test(columnas[1] || '')) continue;
+      if(columnas.length < 3 || columnas.length > 4){
+        throw new Error(`Línea ${i + 1}: usa Fecha | Descripción | Monto | Categoría.`);
+      }
+
+      const fecha = columnas[0] || util.hoyISO();
+      const fechaPartes = fecha.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+      if(!fechaPartes){
+        throw new Error(`Línea ${i + 1}: la fecha debe tener formato AAAA-MM-DD (o quedar vacía para usar hoy).`);
+      }
+      const fechaComprobacion = new Date(Number(fechaPartes[1]), Number(fechaPartes[2]) - 1, Number(fechaPartes[3]));
+      if(fechaComprobacion.getFullYear() !== Number(fechaPartes[1]) ||
+        fechaComprobacion.getMonth() !== Number(fechaPartes[2]) - 1 ||
+        fechaComprobacion.getDate() !== Number(fechaPartes[3])){
+        throw new Error(`Línea ${i + 1}: la fecha no existe en el calendario.`);
+      }
+
+      const descripcion = columnas[1];
+      const importe = (columnas[2] || '').replace(',','.');
+      const categoria = columnas[3] || '';
+      if(!descripcion || descripcion.length > 120){
+        throw new Error(`Línea ${i + 1}: escribe una descripción de hasta 120 caracteres.`);
+      }
+      if(!/^\d+(?:\.\d{1,2})?$/.test(importe) || !Number.isFinite(Number(importe)) || Number(importe) <= 0){
+        throw new Error(`Línea ${i + 1}: el monto debe ser mayor que cero, con máximo dos decimales y sin separadores de miles.`);
+      }
+      if(categoria.length > 30){
+        throw new Error(`Línea ${i + 1}: la categoría no puede superar 30 caracteres.`);
+      }
+      gastos.push({ fecha, descripcion, monto:Number(importe), categoria });
+    }
+
+    if(!proyecto || proyecto.length > 80) throw new Error('El nombre del proyecto es obligatorio y no debe superar 80 caracteres.');
+    if(presupuesto === null) throw new Error('Falta la línea "Presupuesto total: ...".');
+    if(!enGastos) throw new Error('Falta el encabezado "Gastos:".');
+    return { proyecto, presupuesto, gastos };
+  }
+
+  function firmaGasto(movimiento){
+    const normalizar = valor => String(valor || '').trim().normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
+    return [
+      claveProyecto(movimiento.proyecto),
+      String(movimiento.tipo || 'gasto'),
+      String(movimiento.fecha || ''),
+      normalizar(movimiento.descripcion),
+      (Number(movimiento.monto) || 0).toFixed(2),
+      normalizar(movimiento.categoria)
+    ].join('|');
   }
 
   function proyectoActual(){
@@ -504,6 +605,7 @@
 
     const proyecto = proyectoActual();
     const clave = presupuestoProyectoKey(proyecto);
+    const referenciaProyecto = urlHttp(config.referenciasProyectos[clave]);
     const presupuesto = Math.max(0, Number(config.presupuestosProyectos[clave]) || 0);
     const gastado = movimientos.reduce((total, m) => {
       if(m.tipo !== 'gasto' || claveProyecto(m.proyecto) !== claveProyecto(proyecto)) return total;
@@ -541,7 +643,11 @@
         el('div',{class:'gastos__presupuesto-cab'},
           el('div',{},
             el('span',{class:'gastos__ahorro-label',texto:'Presupuesto total del proyecto'}),
-            el('h3',{texto:proyecto})
+            el('h3',{texto:proyecto}),
+            referenciaProyecto ? el('a',{
+              class:'mov__enlace',href:referenciaProyecto,target:'_blank',rel:'noopener noreferrer',
+              texto:'↗ Abrir nota AFFiNE'
+            }) : null
           ),
           el('label',{class:'gastos__presupuesto-entrada'},
             el('span',{texto:'Límite (€)'}),
@@ -612,8 +718,12 @@
     refs.urlAdjunto.setCustomValidity('');
     refs.dlgTitulo.textContent = 'Nuevo movimiento';
     refs.tipo.value = 'gasto';
-    refs.proyecto.value = contexto.proyecto ? proyectoActual() : '';
+    const proyecto = contexto.proyecto ? proyectoActual() : '';
+    refs.proyecto.value = proyecto;
     refs.fecha.value = util.hoyISO();
+    refs.urlReferencia.value = proyecto
+      ? urlHttp(config.referenciasProyectos[presupuestoProyectoKey(proyecto)])
+      : '';
     refs.dlg.showModal();
     setTimeout(()=>refs.monto?.focus(),50);
   }
@@ -637,6 +747,117 @@
     setTimeout(()=>refs.monto?.focus(),50);
   }
 
+  function gastosNuevosImportados(importacion, referencia){
+    const existentes = new Map();
+    movimientos.forEach(m => {
+      if(claveProyecto(m.proyecto) !== claveProyecto(importacion.proyecto)) return;
+      const firma = m.origenAffine || (m.tipo === 'gasto' ? firmaGasto(m) : '');
+      if(!firma) return;
+      existentes.set(firma,(existentes.get(firma) || 0) + 1);
+    });
+
+    const ocurrencias = new Map();
+    const nuevos = [];
+    for(const gasto of importacion.gastos){
+      const movimiento = { ...gasto, proyecto:importacion.proyecto, tipo:'gasto' };
+      const firma = firmaGasto(movimiento);
+      const ocurrencia = ocurrencias.get(firma) || 0;
+      ocurrencias.set(firma,ocurrencia + 1);
+      if(ocurrencia < (existentes.get(firma) || 0)) continue;
+      nuevos.push({
+        id:util.uid(),
+        ...movimiento,
+        origenAffine:firma,
+        notas:'',
+        urlReferencia:referencia,
+        urlAdjunto:'',
+        creada:Date.now()
+      });
+    }
+    return nuevos;
+  }
+
+  function abrirImportacionAffine(){
+    refs.formImportacion.reset();
+    refs.importacionEstado.textContent = '';
+    refs.importacionUrl.setCustomValidity('');
+    refs.dlgImportacion.showModal();
+  }
+
+  function importarDesdeAffine(e){
+    e.preventDefault();
+    if(!almacen.soportado){
+      refs.importacionEstado.textContent = 'Este Embed no puede guardar datos. Abre la PWA en una pestaña independiente para importar.';
+      return;
+    }
+
+    const referencia = urlHttp(refs.importacionUrl.value);
+    if(!referencia){
+      refs.importacionUrl.setCustomValidity('Introduce el enlace HTTP o HTTPS de la nota AFFiNE.');
+      refs.importacionUrl.reportValidity();
+      return;
+    }
+    refs.importacionUrl.setCustomValidity('');
+
+    let importacion;
+    try{
+      importacion = parsearImportacionAffine(refs.importacionTexto.value);
+    }catch(error){
+      refs.importacionEstado.textContent = error.message;
+      return;
+    }
+
+    const nuevos = gastosNuevosImportados(importacion,referencia);
+    const repetidos = importacion.gastos.length - nuevos.length;
+    const confirmar = [
+      `Proyecto: ${importacion.proyecto}`,
+      `Presupuesto total: ${formatoMonto(importacion.presupuesto)}`,
+      `Gastos nuevos: ${nuevos.length}`,
+      `Líneas ya importadas (sin duplicar): ${repetidos}`,
+      '',
+      'La importación agrega gastos; no modifica ni elimina movimientos existentes.'
+    ].join('\n');
+    if(!window.confirm(confirmar)) return;
+
+    const clave = presupuestoProyectoKey(importacion.proyecto);
+    const configAnterior = config;
+    const movimientosAnteriores = movimientos;
+    const configNueva = {
+      ...config,
+      presupuestosProyectos: {
+        ...config.presupuestosProyectos,
+        [clave]:importacion.presupuesto
+      },
+      referenciasProyectos: {
+        ...config.referenciasProyectos,
+        [clave]:referencia
+      }
+    };
+    config = configNueva;
+    movimientos = [...movimientos,...nuevos];
+
+    const movimientosGuardados = guardar();
+    const configGuardada = guardarConfig();
+    if(!movimientosGuardados || !configGuardada){
+      config = configAnterior;
+      movimientos = movimientosAnteriores;
+      const rollback = [];
+      if(movimientosGuardados) rollback.push(almacen.escribir(ID,movimientosAnteriores));
+      if(configGuardada) rollback.push(almacen.escribir(CONFIG_KEY,configAnterior));
+      const rollbackCorrecto = rollback.every(Boolean);
+      refs.importacionEstado.textContent = rollbackCorrecto
+        ? 'No se pudo guardar la importación; los datos anteriores se conservaron.'
+        : 'No se pudo guardar la importación ni restaurar todos los datos. Revisa la app antes de volver a importar.';
+      return;
+    }
+
+    const destino = new URL(location.href);
+    destino.searchParams.set('proyecto',importacion.proyecto);
+    destino.searchParams.set('vista','gastos');
+    destino.searchParams.delete('embed');
+    location.assign(destino.href);
+  }
+
   function montar(contenedor){
     const barra = el('section',{class:'barra--gastos'},
       el('input',{id:'g-buscar',type:'search',placeholder:'Buscar…'}),
@@ -654,9 +875,12 @@
       )
     );
 
-    const cab = el('div',{style:'display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;gap:8px;flex-wrap:wrap'},
+    const cab = el('div',{class:'gastos__cabecera'},
       el('h2',{style:'font-size:17px',texto:'Gastos'}),
-      el('button',{class:'primario',texto:'+ Nuevo',onclick:abrirNuevo})
+      el('div',{class:'gastos__cab-acciones'},
+        el('button',{type:'button',class:'gastos__importar-btn',texto:'Importar desde AFFiNE',onclick:abrirImportacionAffine}),
+        el('button',{type:'button',class:'primario',texto:'+ Nuevo',onclick:abrirNuevo})
+      )
     );
 
     const stats      = el('section',{class:'stats'});
@@ -699,6 +923,37 @@
     const urlReferencia = el('input',{id:'g-url-referencia',type:'text',inputmode:'url',autocomplete:'url',maxlength:'2048',placeholder:'https://affine.example/...'});
     const urlAdjunto = el('input',{id:'g-url-adjunto',type:'text',inputmode:'url',autocomplete:'url',maxlength:'2048',placeholder:'https://filen.io/...'});
     const presupuestoProyecto = el('section',{class:'gastos__presupuesto-proyecto',hidden:true});
+    const dlgImportacion = el('dialog',{id:'g-importacion-affine'});
+    const formImportacion = el('form',{class:'form'});
+    const importacionTexto = el('textarea',{
+      id:'g-importacion-texto',rows:'10',maxlength:'30000',required:'true',
+      placeholder:'Proyecto: Remodelación de cocina\nPresupuesto total: 2500.00 EUR\n\nGastos:\nFecha | Descripción | Monto | Categoría\n---------- | ---------- | ---------- | ----------\n2026-12-07 | Pintura | 120.00 | Materiales'
+    });
+    const importacionUrl = el('input',{
+      id:'g-importacion-url',type:'text',inputmode:'url',autocomplete:'url',maxlength:'2048',required:'true',
+      placeholder:'https://app.affine.pro/...'
+    });
+    const importacionEstado = el('div',{class:'gastos__importacion-estado',role:'status','aria-live':'polite'});
+
+    formImportacion.append(
+      el('h2',{style:'font-size:17px',texto:'Importar proyecto desde AFFiNE'}),
+      el('p',{class:'gastos__importacion-ayuda',texto:'Pega solo el bloque de datos de tu nota. Usa fechas AAAA-MM-DD y montos sin separadores de miles. Se importan los gastos; las líneas idénticas no se duplican.'}),
+      el('pre',{class:'gastos__importacion-ejemplo',texto:'Proyecto: Remodelación de cocina\nPresupuesto total: 2500.00 EUR\n\nGastos:\nFecha | Descripción | Monto | Categoría\n---------- | ---------- | ---------- | ----------\n2026-12-07 | Pintura | 120.00 | Materiales\n2026-12-08 | Mano de obra | 450.00 | Servicios'}),
+      el('div',{class:'campo'},
+        el('label',{for:'g-importacion-texto',texto:'Bloque de la nota'}),
+        importacionTexto
+      ),
+      el('div',{class:'campo'},
+        el('label',{for:'g-importacion-url',texto:'Enlace privado de la nota AFFiNE'}),
+        importacionUrl
+      ),
+      importacionEstado,
+      el('div',{class:'pie'},
+        el('button',{type:'button',texto:'Cancelar',onclick:()=>dlgImportacion.close()}),
+        el('button',{type:'submit',class:'primario',texto:'Importar proyecto'})
+      )
+    );
+    dlgImportacion.append(formImportacion);
 
     form.append(
       dlgTitulo,
@@ -724,11 +979,12 @@
     );
     dlg.append(form);
 
-    contenedor.append(cab, barra, stats, presupuestoProyecto, ahorro, graficas, catResumen, lista, dlg);
+    contenedor.append(cab, barra, stats, presupuestoProyecto, ahorro, graficas, catResumen, lista, dlg, dlgImportacion);
 
     refs = {
       dlg, form, dlgTitulo, tipo, monto, descripcion, categoria, proyecto, fecha, notas,
       urlReferencia, urlAdjunto, lista, stats, catResumen, ahorro, presupuestoProyecto,
+      dlgImportacion, formImportacion, importacionTexto, importacionUrl, importacionEstado,
       datalist, datalistProyecto,
       canvasEvol: graficas.querySelector('#g-chart-evol'),
       canvasCat:  graficas.querySelector('#g-chart-cat'),
@@ -784,6 +1040,9 @@
       if(!contexto.proyecto) comprobarObjetivo();
     });
 
+    formImportacion.addEventListener('submit',importarDesdeAffine);
+    importacionUrl.addEventListener('input',()=>importacionUrl.setCustomValidity(''));
+
     [urlReferencia,urlAdjunto].forEach(input => input.addEventListener('input', () => input.setCustomValidity('')));
 
     dlg.addEventListener('click',(e)=>{
@@ -791,9 +1050,14 @@
       const fuera = e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
       if(fuera) dlg.close();
     });
+    dlgImportacion.addEventListener('click',(e)=>{
+      const r = dlgImportacion.getBoundingClientRect();
+      const fuera = e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+      if(fuera) dlgImportacion.close();
+    });
 
     onKey = (e) => {
-      if(dlg.open) return;
+      if(dlg.open || dlgImportacion.open) return;
       const tag = (e.target.tagName||'').toLowerCase();
       if(tag==='input'||tag==='textarea'||tag==='select') return;
       if(e.key==='n'||e.key==='N'){ e.preventDefault(); abrirNuevo(); }
@@ -810,6 +1074,7 @@
     if(onKey){ document.removeEventListener('keydown', onKey); onKey = null; }
     if(tmrBuscar){ clearTimeout(tmrBuscar); tmrBuscar = null; }
     try{ refs.dlg?.close(); }catch(e){}
+    try{ refs.dlgImportacion?.close(); }catch(e){}
     destruirGraficas();
     refs = {};
     editandoId = null;

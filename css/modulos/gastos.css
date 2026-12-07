@@ -11,6 +11,22 @@
 .gastos--gasto,
 .gastos--negativo{ color:#dc2626; font-weight:600 }
 
+.gastos__cabecera{
+  display:flex; align-items:center; justify-content:space-between;
+  gap:10px; flex-wrap:wrap; margin-bottom:14px;
+}
+.gastos__cab-acciones{display:flex;align-items:center;justify-content:flex-end;gap:8px;flex-wrap:wrap}
+.gastos__importacion-ayuda,.gastos__importacion-estado{font-size:13px;color:var(--suave)}
+.gastos__importacion-ejemplo{
+  margin:0;padding:11px;overflow-x:auto;white-space:pre-wrap;
+  color:var(--texto);background:rgba(127,127,127,.1);
+  border:1px solid var(--borde);border-radius:var(--radio-sm);
+  font:12px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace;
+}
+.gastos__importacion-estado{min-height:1.5em;color:#ff858a}
+#g-importacion-affine{width:min(640px,94vw)}
+#g-importacion-texto{min-height:180px;font:13px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace}
+
 /* ===== Tasa de ahorro ===== */
 .gastos__ahorro{ margin-bottom:14px }
 
@@ -198,6 +214,9 @@
 .mov__monto.ingreso{ color:#16a34a }
 
 @media(max-width:520px){
+  .gastos__cabecera{align-items:flex-start}
+  .gastos__cab-acciones{width:100%;justify-content:space-between}
+  .gastos__cab-acciones button{flex:1;min-height:42px}
   .gastos__presupuesto-cab{ align-items:flex-start; flex-direction:column }
   .gastos__presupuesto-entrada,.gastos__presupuesto-entrada input{ width:100%; max-width:none }
   .gastos__presupuesto-porcentaje{ margin-left:0; text-align:left }
