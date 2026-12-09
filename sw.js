@@ -1,5 +1,5 @@
 // sw.js
-const VERSION = 'v5';
+const VERSION = 'v6';
 const CACHE_ESTATICO = `gestor-estatico-${VERSION}`;
 const CACHE_EXTERNO = `gestor-externo-${VERSION}`;
 
@@ -17,7 +17,7 @@ const APP_SHELL = [
   './js/nucleo/util.js',
   './js/nucleo/dom.js',
   './js/nucleo/almacen.js',
-  './js/nucleo/sheets.js',
+  './js/nucleo/supabase.js',
   './js/nucleo/app.js',
   './js/nucleo/blobstore.js',
   './js/modulos/tareas.js',
@@ -71,8 +71,9 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // 2. Chart.js desde CDN -> Cache First
-  if (url.origin === 'https://cdn.jsdelivr.net' && url.pathname.includes('chart.js')) {
+  // 2. Dependencias externas desde CDN -> Cache First
+  if (url.origin === 'https://cdn.jsdelivr.net' &&
+    (url.pathname.includes('chart.js') || url.pathname.includes('@supabase/supabase-js'))) {
     event.respondWith(
       caches.match(request).then((cached) => {
         return cached || fetch(request).then((response) => {

@@ -19,8 +19,8 @@ Gestor.almacen = (() => {
     if(!soportado) return false;
     try{
       localStorage.setItem(clave(modulo), JSON.stringify(datos));
-      if(Gestor.sheets && Gestor.sheets.configurado()){
-        Gestor.sheets.guardar(modulo, datos).catch(err => Gestor.sheets.notificarError(err));
+      if(Gestor.supabase && Gestor.supabase.configurado()){
+        Gestor.supabase.guardar(modulo, datos).catch(err => Gestor.supabase.notificarError(err));
       }
       return true;
     }
@@ -28,33 +28,16 @@ Gestor.almacen = (() => {
   }
 
   function borrar(modulo){
-    if(!soportado) return;
-    try{
-      if(Gestor.sheets && Gestor.sheets.configurado()){
-        if(!escribirLocal(modulo, null)) return;
-        Gestor.sheets.guardar(modulo, null).catch(err => Gestor.sheets.notificarError(err));
-      }else{
-        localStorage.removeItem(clave(modulo));
-      }
-    }catch(e){}
+    if(!soportado) return false;
+    return escribir(modulo,null);
   }
 
   async function sincronizarRemoto(modulos){
-    if(!Gestor.sheets || !Gestor.sheets.configurado()) return false;
+    if(!Gestor.supabase || !Gestor.supabase.configurado()) return false;
     try{
-      const remotos = await Gestor.sheets.leerTodo();
-      for(const modulo of modulos){
-        if(Object.prototype.hasOwnProperty.call(remotos, modulo)){
-          if(!escribirLocal(modulo, remotos[modulo])) throw new Error(`No se pudo guardar localmente "${modulo}".`);
-          continue;
-        }
-        const local = leer(modulo, null);
-        if(local !== null) await Gestor.sheets.guardar(modulo, local);
-      }
-      Gestor.sheets.notificarEstado('conectado');
-      return true;
+      return await Gestor.supabase.sincronizarRemoto(modulos);
     }catch(err){
-      Gestor.sheets.notificarError(err);
+      Gestor.supabase.notificarError(err);
       return false;
     }
   }
@@ -114,5 +97,8 @@ Gestor.almacen = (() => {
     fr.readAsText(file);
   }
 
-  return { soportado, leer, escribir, borrar, leerTema, guardarTema, exportarTodo, importarTodo, sincronizarRemoto };
+  return {
+    soportado, leer, escribir, borrar, leerTema, guardarTema,
+    exportarTodo, importarTodo, sincronizarRemoto, escribirLocal
+  };
 })();

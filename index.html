@@ -24,7 +24,7 @@
   <nav class="tabs" id="tabs"><!-- se llena solo --></nav>
   <div class="cabecera__acciones">
     <button id="btnTema" class="icono" title="Tema">🌙</button>
-    <button id="btnSheets" class="icono" title="Conectar Google Sheets">☁️</button>
+    <button id="btnSupabase" class="icono" title="Conectar Supabase">☁️</button>
     <button id="btnExportar" class="icono" title="Exportar todo (JSON)">⬇️</button>
     <button id="btnImportar" class="icono" title="Importar (JSON)">⬆️</button>
     <span id="syncEstado" class="sync-estado">Solo dispositivo</span>
@@ -36,23 +36,34 @@
 
 <main id="vista" class="vista"><!-- el módulo activo se monta aquí --></main>
 
-<dialog id="dlgSheets">
+<dialog id="dlgSupabase">
   <div class="form">
-    <h2>Conectar Google Sheets</h2>
-    <p class="sheets__ayuda">Los registros se sincronizan con tu hoja. Los archivos originales de imágenes permanecen en este dispositivo. Consulta CONFIGURAR_GOOGLE_SHEETS.md para preparar Apps Script.</p>
+    <h2>Conectar Supabase</h2>
+    <p class="supabase__ayuda">La PWA guarda primero en este dispositivo y sincroniza tus datos privados al iniciar sesión. Usa la clave publicable, nunca una clave secreta o service_role. Los archivos originales de imágenes permanecen en este dispositivo.</p>
     <div class="campo">
-      <label for="sheetsUrl">URL de Apps Script</label>
-      <input id="sheetsUrl" type="url" autocomplete="url" placeholder="https://script.google.com/macros/s/.../exec">
+      <label for="supabaseUrl">URL del proyecto</label>
+      <input id="supabaseUrl" type="url" autocomplete="url" placeholder="https://tu-proyecto.supabase.co">
     </div>
     <div class="campo">
-      <label for="sheetsToken">Token de acceso</label>
-      <input id="sheetsToken" type="password" autocomplete="new-password" placeholder="Token generado por Apps Script">
+      <label for="supabaseAnonKey">Clave publicable (anon / sb_publishable_)</label>
+      <input id="supabaseAnonKey" type="password" autocomplete="off" placeholder="Clave publicable de Supabase">
     </div>
-    <div id="sheetsDialogStatus" class="sheets__estado" role="status"></div>
-    <div class="pie sheets__acciones">
-      <button id="btnSheetsDesconectar" type="button">Desconectar</button>
-      <button id="btnSheetsProbar" type="button">Probar</button>
-      <button id="btnSheetsGuardar" type="button" class="primario">Conectar</button>
+    <div class="campo">
+      <label for="supabaseEmail">Correo</label>
+      <input id="supabaseEmail" type="email" autocomplete="username" required>
+    </div>
+    <div class="campo">
+      <label for="supabasePassword">Contraseña</label>
+      <input id="supabasePassword" type="password" autocomplete="current-password" required>
+      <small>Al crear una cuenta, usa al menos 8 caracteres.</small>
+    </div>
+    <div id="supabaseDialogStatus" class="supabase__estado" role="status" aria-live="polite"></div>
+    <div class="pie supabase__acciones">
+      <button id="btnSupabaseDesconectar" type="button" hidden>Desconectar</button>
+      <button id="btnSupabaseCerrarSesion" type="button" hidden>Cerrar sesión</button>
+      <button id="btnSupabaseProbar" type="button">Probar</button>
+      <button id="btnSupabaseRegistrar" type="button" class="primario">Crear cuenta</button>
+      <button id="btnSupabaseIniciar" type="button" class="primario">Iniciar sesión</button>
     </div>
   </div>
 </dialog>
@@ -61,7 +72,7 @@
 <script src="js/nucleo/util.js"></script>
 <script src="js/nucleo/dom.js"></script>
 <script src="js/nucleo/almacen.js"></script>
-<script src="js/nucleo/sheets.js"></script>
+<script src="js/nucleo/supabase.js"></script>
 <script src="js/nucleo/app.js"></script>
 <script src="js/nucleo/blobstore.js"></script>
 

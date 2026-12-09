@@ -7,12 +7,13 @@
   const ID = 'gastos';
   const CONFIG_KEY = 'gastos_config';
   const CONFIG_KEY_ANTERIOR = 'gastos.config';
-  const AFFINE_KEY = 'affine_projects';
+  const PROJECTS_KEY = 'proyectos';
+  const PROJECTS_KEY_ANTERIOR = 'affine_projects';
   const MONEDA = 'EUR';
   const LOCALE = 'es-ES';
 
   let movimientos = [];
-  let proyectosAffine = [];
+  let proyectos = [];
   let editandoId = null;
   let compraPlanificada = null;
   const filtro = { texto:'', tipo:'todos', categoria:'todas', mes:'actual', orden:'reciente' };
@@ -32,7 +33,7 @@
 
   const cargar = () => {
     movimientos = almacen.leer(ID, []) || [];
-    proyectosAffine = leerProyectosAffine();
+    proyectos = leerProyectos();
   };
   const guardar = () => almacen.escribir(ID, movimientos);
   const cargarConfig = () => {
@@ -60,6 +61,64 @@
   };
   const guardarConfig = () => almacen.escribir(CONFIG_KEY, config);
 
+  function migrarDatosLegacy(){
+    const movimientosAntes = movimientos;
+    const configAntes = {
+      ...config,
+      presupuestosProyectos:{...config.presupuestosProyectos},
+      referenciasProyectos:{...config.referenciasProyectos}
+    };
+    let movimientosCambiados = false;
+    movimientos = movimientos.map(movimiento => {
+      if(!movimiento || (!movimiento.affineProjectId && !movimiento.affineItemId)) return movimiento;
+      const resultado = { ...movimiento };
+      if(resultado.projectId === undefined && resultado.affineProjectId){
+        resultado.projectId = resultado.affineProjectId;
+      }
+      if(resultado.projectItemId === undefined && resultado.affineItemId){
+        resultado.projectItemId = resultado.affineItemId;
+      }
+      delete resultado.affineProjectId;
+      delete resultado.affineItemId;
+      movimientosCambiados = true;
+      return resultado;
+    });
+
+    proyectos.forEach(proyecto => {
+      const pares = [
+        [`affine:${proyecto.id}`,`proyecto:${proyecto.id}`],
+        [`proyecto:${proyecto.name}`,`proyecto:${proyecto.id}`],
+        [`proyecto:${slugProyecto(proyecto.name)}`,`proyecto:${proyecto.id}`]
+      ];
+      pares.forEach(([anterior,nueva]) => {
+        if(config.presupuestosProyectos[nueva] === undefined && config.presupuestosProyectos[anterior] !== undefined){
+          config.presupuestosProyectos[nueva] = config.presupuestosProyectos[anterior];
+          delete config.presupuestosProyectos[anterior];
+        }
+        if(config.referenciasProyectos[nueva] === undefined && config.referenciasProyectos[anterior] !== undefined){
+          config.referenciasProyectos[nueva] = config.referenciasProyectos[anterior];
+          delete config.referenciasProyectos[anterior];
+        }
+      });
+    });
+    const configCambiada =
+      JSON.stringify(config.presupuestosProyectos) !== JSON.stringify(configAntes.presupuestosProyectos) ||
+      JSON.stringify(config.referenciasProyectos) !== JSON.stringify(configAntes.referenciasProyectos);
+    if(movimientosCambiados && !guardar()){
+      movimientos = movimientosAntes;
+      config = configAntes;
+      throw new Error('No se pudieron migrar los movimientos anteriores de AFFiNE.');
+    }
+    if(configCambiada && !guardarConfig()){
+      config = configAntes;
+      if(movimientosCambiados){
+        movimientos = movimientosAntes;
+        guardar();
+      }
+      throw new Error('No se pudieron migrar los presupuestos anteriores de AFFiNE.');
+    }
+  }
+
   const fmt = new Intl.NumberFormat(LOCALE, { style:'currency', currency: MONEDA });
   const formatoMonto = (n) => fmt.format(Number(n) || 0);
 
@@ -70,17 +129,27 @@
   const mesDe = (fecha) => (fecha ? String(fecha).slice(0,7) : '');
   const claveProyecto = (valor) => String(valor || '').trim().normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
 
-  function leerProyectosAffine(){
-    const datos = almacen.leer(AFFINE_KEY, { version:1, projects:[] });
-    if(!datos || typeof datos !== 'object' || !Array.isArray(datos.projects)){
-      throw new Error('La lista de proyectos AFFiNE sincronizada tiene un formato inválido.');
+  function leerProyectos(){
+    const actuales = almacen.leer(PROJECTS_KEY,null);
+    const legado = almacen.leer(PROJECTS_KEY_ANTERIOR,{version:1,projects:[]});
+    if((actuales !== null && (!actuales || typeof actuales !== 'object' || !Array.isArray(actuales.projects))) ||
+      !legado || typeof legado !== 'object' || !Array.isArray(legado.projects)){
+      throw new Error('La lista de proyectos tiene un formato inválido.');
     }
+    const proyectosBase = actuales === null ? legado.projects : actuales.projects;
+    const idsBase = new Set(proyectosBase.map(proyecto => proyecto && proyecto.id));
+    const datos = {
+      projects: [
+        ...proyectosBase,
+        ...(actuales === null ? [] : legado.projects.filter(proyecto => proyecto && !idsBase.has(proyecto.id)))
+      ]
+    };
     const ids = new Set();
-    return datos.projects.map(proyecto => {
+    const resultado = datos.projects.map(proyecto => {
       if(!proyecto || typeof proyecto.id !== 'string' || !proyecto.id ||
         typeof proyecto.name !== 'string' || !proyecto.name ||
         !Array.isArray(proyecto.items) || ids.has(proyecto.id)){
-        throw new Error('Un proyecto AFFiNE sincronizado tiene datos inválidos o un ID repetido.');
+        throw new Error('Un proyecto tiene datos inválidos o un ID repetido.');
       }
       ids.add(proyecto.id);
       const itemIds = new Set();
@@ -95,40 +164,44 @@
       return {
         id:proyecto.id,
         name:proyecto.name,
-        docId:typeof proyecto.docId === 'string' ? proyecto.docId : '',
-        noteUrl:urlHttp(proyecto.noteUrl),
-        source:typeof proyecto.source === 'string' ? proyecto.source : 'affine-mcp',
         items
       };
     });
+    if((actuales === null && resultado.length) ||
+      (actuales !== null && resultado.length !== actuales.projects.length)){
+      if(!almacen.escribir(PROJECTS_KEY,{version:1,projects:resultado})){
+        throw new Error('No se pudieron migrar tus proyectos anteriores al almacenamiento local.');
+      }
+    }
+    return resultado;
   }
 
-  function proyectoAffineActual(){
+  function proyectoActualData(){
     if(contexto.proyectoId){
-      const porId = proyectosAffine.find(proyecto => proyecto.id === contexto.proyectoId);
+      const porId = proyectos.find(proyecto => proyecto.id === contexto.proyectoId);
       if(porId) return porId;
     }
-    return proyectosAffine.find(proyecto =>
+    return proyectos.find(proyecto =>
       claveProyecto(proyecto.name) === claveProyecto(contexto.proyecto)
     ) || null;
   }
 
   function proyectoCoincide(movimiento){
     if(!contexto.proyecto && !contexto.proyectoId) return true;
-    const proyecto = proyectoAffineActual();
-    if(proyecto && movimiento.affineProjectId){
-      return movimiento.affineProjectId === proyecto.id;
+    const proyecto = proyectoActualData();
+    if(proyecto && movimiento.projectId){
+      return movimiento.projectId === proyecto.id;
     }
     return claveProyecto(movimiento.proyecto) === claveProyecto(proyecto ? proyecto.name : contexto.proyecto);
   }
 
   function presupuestoProyectoKey(proyecto){
-    const origen = proyectoAffineActual();
-    return origen ? `affine:${origen.id}` : `proyecto:${proyecto}`;
+    const origen = proyectoActualData();
+    return origen ? `proyecto:${origen.id}` : `proyecto:${slugProyecto(proyecto)}`;
   }
 
   function mostrarEstadoProyecto(mensaje){
-    const estado = refs.planEstado || refs.proyectosEstado || refs.presupuestoEstado;
+    const estado = refs.planEstado || refs.presupuestoEstado;
     if(estado) estado.textContent = mensaje;
     else console.error(mensaje);
   }
@@ -151,70 +224,11 @@
     }catch(e){ return ''; }
   }
 
-  function parsearImportacionAffine(texto){
-    let marcador = false;
-    let proyecto = '';
-    let id = '';
-    let enElementos = false;
-    const elementos = [];
-    const lineas = String(texto || '').replace(/\r\n?/g,'\n').split('\n');
-
-    for(let i = 0; i < lineas.length; i++){
-      let linea = lineas[i].trim();
-      if(!linea || /^```/.test(linea)) continue;
-      const contenido = linea.replace(/^#{1,6}\s*/,'');
-      if(/^GESTEEK_PROYECTO$/i.test(contenido)){
-        marcador = true;
-        continue;
-      }
-
-      const nombre = contenido.match(/^proyecto\s*:\s*(.+)$/i);
-      if(nombre){
-        proyecto = nombre[1].trim();
-        continue;
-      }
-
-      const idProyecto = contenido.match(/^(?:proyecto\s+)?id\s*:\s*([a-z0-9][a-z0-9_-]{0,63})$/i);
-      if(idProyecto){
-        id = idProyecto[1].toLowerCase();
-        continue;
-      }
-
-      if(/^elementos\s*:\s*$/i.test(contenido)){
-        enElementos = true;
-        continue;
-      }
-
-      if(!enElementos) continue;
-      if(/^#{1,6}\s+/.test(linea)) break;
-      const elemento = linea.match(/^(?:[-*+]|\d+[.)])\s*(?:\[[ xX]\]\s*)?(?:\[([a-z0-9][a-z0-9_-]{0,63})\]\s*)?(.+?)\s*$/i);
-      if(!elemento){
-        throw new Error(`Línea ${i + 1}: usa "- Nombre" o "- [id] Nombre" en la lista de elementos.`);
-      }
-      const nombreElemento = elemento[2].trim();
-      const idElemento = (elemento[1] || slugProyecto(nombreElemento)).toLowerCase();
-      if(!nombreElemento || nombreElemento.length > 120 || !idElemento){
-        throw new Error(`Línea ${i + 1}: escribe un elemento de hasta 120 caracteres.`);
-      }
-      if(elementos.some(item => item.id === idElemento)){
-        throw new Error(`Línea ${i + 1}: el ID de elemento "${idElemento}" está repetido.`);
-      }
-      elementos.push({ id:idElemento, name:nombreElemento });
-    }
-
-    if(!marcador) throw new Error('Falta la etiqueta "#GESTEEK_PROYECTO".');
-    if(!proyecto || proyecto.length > 80) throw new Error('El nombre del proyecto es obligatorio y no debe superar 80 caracteres.');
-    id = id || slugProyecto(proyecto);
-    if(!id) throw new Error('No se pudo generar un ID para el proyecto.');
-    if(!enElementos || !elementos.length) throw new Error('Añade al menos un elemento bajo "Elementos:".');
-    return { id, name:proyecto, source:'manual', items:elementos };
-  }
-
   function proyectoActual(){
-    const origen = proyectoAffineActual();
+    const origen = proyectoActualData();
     if(origen) return origen.name;
     const encontrado = movimientos.find(m =>
-      (contexto.proyectoId && m.affineProjectId === contexto.proyectoId) ||
+      (contexto.proyectoId && m.projectId === contexto.proyectoId) ||
       claveProyecto(m.proyecto) === claveProyecto(contexto.proyecto)
     );
     return encontrado ? String(encontrado.proyecto).trim() : contexto.proyecto;
@@ -524,14 +538,14 @@
       .reduce((total,clave) => total + (estimacionElemento(proyecto.id,clave.slice(prefijo.length))?.monto || 0),0);
   }
 
-  function gastosProyectoAffine(proyecto){
+  function gastosProyecto(proyecto){
     return movimientos.filter(m => m.tipo === 'gasto' &&
-      (m.affineProjectId === proyecto.id ||
-        (!m.affineProjectId && claveProyecto(m.proyecto) === claveProyecto(proyecto.name)))
+      (m.projectId === proyecto.id ||
+        (!m.projectId && claveProyecto(m.proyecto) === claveProyecto(proyecto.name)))
     );
   }
 
-  function elementosProyectoAffine(proyecto){
+  function elementosProyecto(proyecto){
     const elementos = new Map(proyecto.items.map(item => [
       item.id,
       { ...item, archivado:false }
@@ -546,15 +560,15 @@
       }
     });
     movimientos.forEach(m => {
-      if(m.affineProjectId !== proyecto.id || !m.affineItemId || elementos.has(m.affineItemId)) return;
-      elementos.set(m.affineItemId,{id:m.affineItemId,name:m.descripcion,archivado:true});
+      if(m.projectId !== proyecto.id || !m.projectItemId || elementos.has(m.projectItemId)) return;
+      elementos.set(m.projectItemId,{id:m.projectItemId,name:m.descripcion,archivado:true});
     });
     return [...elementos.values()];
   }
 
-  function comprasElementoAffine(proyecto, elemento){
+  function comprasElemento(proyecto, elemento){
     return movimientos.filter(m => m.tipo === 'gasto' &&
-      m.affineProjectId === proyecto.id && m.affineItemId === elemento.id
+      m.projectId === proyecto.id && m.projectItemId === elemento.id
     );
   }
 
@@ -576,26 +590,77 @@
     location.assign(destino.href);
   }
 
-  async function actualizarProyectosAffine(){
-    refs.proyectosActualizar.disabled = true;
-    refs.proyectosEstado.textContent = 'Actualizando desde Google Sheets…';
-    try{
-      if(!Gestor.sheets.configurado()){
-        throw new Error('Conecta Google Sheets para cargar los proyectos sincronizados por Cloudflare.');
-      }
-      const correcto = await almacen.sincronizarRemoto([AFFINE_KEY]);
-      if(!correcto) throw new Error('No se pudieron actualizar los proyectos desde Google Sheets.');
-      proyectosAffine = leerProyectosAffine();
-      pintar();
-    }catch(error){
-      refs.proyectosEstado.textContent = error.message;
-    }finally{
-      if(refs.proyectosActualizar) refs.proyectosActualizar.disabled = false;
+  function idProyectoUnico(nombre, actualId = ''){
+    const base = slugProyecto(nombre);
+    if(!base) throw new Error('No se pudo generar un ID para el proyecto.');
+    let id = base;
+    let numero = 2;
+    while(proyectos.some(proyecto => proyecto.id === id && proyecto.id !== actualId)){
+      const sufijo = `-${numero++}`;
+      id = `${base.slice(0,64 - sufijo.length)}${sufijo}`;
     }
+    return actualId || id;
   }
 
-  function pintarProyectosAffine(){
-    const cont = refs.proyectosAffine;
+  function abrirEditorProyecto(proyecto = null){
+    refs.proyectoEstado.textContent = '';
+    refs.proyectoEditorId.value = proyecto ? proyecto.id : '';
+    refs.proyectoNombre.value = proyecto ? proyecto.name : '';
+    refs.proyectoElementos.value = proyecto
+      ? proyecto.items.map(item => `- [${item.id}] ${item.name}`).join('\n')
+      : '';
+    refs.proyectoEditorTitulo.textContent = proyecto ? 'Editar proyecto' : 'Nuevo proyecto';
+    refs.dlgProyecto.showModal();
+  }
+
+  function guardarProyectoManual(evento){
+    evento.preventDefault();
+    const idActual = refs.proyectoEditorId.value;
+    const nombre = refs.proyectoNombre.value.trim();
+    if(!nombre || nombre.length > 80){
+      refs.proyectoNombre.setCustomValidity('El nombre es obligatorio y no debe superar 80 caracteres.');
+      refs.proyectoNombre.reportValidity();
+      return;
+    }
+    refs.proyectoNombre.setCustomValidity('');
+    let id;
+    let items;
+    try{
+      id = idProyectoUnico(nombre,idActual);
+      items = refs.proyectoElementos.value.split(/\r?\n/)
+        .map((linea,indice) => {
+          if(!linea.trim()) return null;
+          const match = linea.trim().match(/^(?:[-*+]|\d+[.)])?\s*(?:\[([a-z0-9][a-z0-9_-]{0,63})\]\s*)?(.+?)\s*$/i);
+          if(!match) throw new Error(`Línea ${indice + 1}: escribe un elemento por línea, por ejemplo "- Mesa".`);
+          const itemName = match[2].trim();
+          const itemId = (match[1] || slugProyecto(itemName)).toLowerCase();
+          if(!itemName || itemName.length > 120 || !itemId){
+            throw new Error(`Línea ${indice + 1}: el nombre del elemento debe tener hasta 120 caracteres.`);
+          }
+          return { id:itemId,name:itemName };
+        })
+        .filter(Boolean);
+      if(new Set(items.map(item => item.id)).size !== items.length){
+        throw new Error('Los IDs de elementos deben ser únicos dentro del proyecto.');
+      }
+    }catch(error){
+      refs.proyectoEstado.textContent = error.message;
+      return;
+    }
+    const anterior = proyectos;
+    const editado = { id,name:nombre,items };
+    proyectos = [...proyectos.filter(proyecto => proyecto.id !== id),editado];
+    if(!almacen.escribir(PROJECTS_KEY,{version:1,projects:proyectos})){
+      proyectos = anterior;
+      refs.proyectoEstado.textContent = 'No se pudo guardar el proyecto en este dispositivo.';
+      return;
+    }
+    refs.dlgProyecto.close();
+    pintar();
+  }
+
+  function pintarProyectos(){
+    const cont = refs.proyectos;
     if(!cont) return;
     cont.hidden = !!(contexto.proyecto || contexto.proyectoId);
     vaciar(cont);
@@ -603,35 +668,35 @@
 
     const cabecera = el('div',{class:'gastos__proyectos-cabecera'},
       el('div',{},
-        el('h3',{class:'gastos__sub',texto:'Proyectos AFFiNE'}),
-        el('p',{class:'gastos__proyectos-ayuda',texto:'AFFiNE aporta la lista; aquí gestionas estimaciones y compras reales.'})
+        el('h3',{class:'gastos__sub',texto:'Proyectos'}),
+        el('p',{class:'gastos__proyectos-ayuda',texto:'Organiza cada proyecto, estima sus elementos y registra las compras reales.'})
       ),
-      el('button',{type:'button',texto:'Actualizar',onclick:actualizarProyectosAffine})
+      el('button',{type:'button',class:'primario',texto:'+ Nuevo proyecto',onclick:()=>abrirEditorProyecto()})
     );
-    const estado = el('div',{class:'gastos__proyectos-estado',role:'status','aria-live':'polite'});
-    refs.proyectosActualizar = cabecera.querySelector('button');
-    refs.proyectosEstado = estado;
-    cont.append(cabecera,estado);
+    cont.append(cabecera);
 
-    if(!proyectosAffine.length){
-      cont.append(el('div',{class:'vacio',texto:'Aún no hay proyectos sincronizados. Configura Google Sheets y el Worker de AFFiNE.'}));
+    if(!proyectos.length){
+      cont.append(el('div',{class:'vacio',texto:'Todavía no tienes proyectos. Crea uno para organizar tus gastos y estimaciones.'}));
       return;
     }
 
     const tarjetas = el('div',{class:'gastos__proyectos-grid'});
-    proyectosAffine.slice().sort((a,b)=>a.name.localeCompare(b.name,'es')).forEach(proyecto => {
+    proyectos.slice().sort((a,b)=>a.name.localeCompare(b.name,'es')).forEach(proyecto => {
       const estimado = totalEstimadoProyecto(proyecto);
-      const gastado = gastosProyectoAffine(proyecto).reduce((total,m)=>total + (Number(m.monto)||0),0);
+      const gastado = gastosProyecto(proyecto).reduce((total,m)=>total + (Number(m.monto)||0),0);
       tarjetas.append(el('article',{class:'gastos__proyecto-card'},
         el('div',{},
           el('h4',{texto:proyecto.name}),
-          el('span',{class:'gastos__importacion-ayuda',texto:`${proyecto.items.length} elementos`})
+          el('span',{class:'gastos__ayuda-proyecto',texto:`${proyecto.items.length} elementos`})
         ),
         el('div',{class:'gastos__proyecto-totales'},
           el('span',{},el('small',{texto:'Estimado'}),el('strong',{texto:formatoMonto(estimado)})),
           el('span',{},el('small',{texto:'Gastado'}),el('strong',{texto:formatoMonto(gastado)}))
         ),
-        el('button',{type:'button',class:'primario',texto:'Abrir proyecto',onclick:()=>navegarProyecto(proyecto)})
+        el('div',{class:'gastos__proyecto-acciones'},
+          el('button',{type:'button',texto:'Editar',onclick:()=>abrirEditorProyecto(proyecto)}),
+          el('button',{type:'button',class:'primario',texto:'Abrir proyecto',onclick:()=>navegarProyecto(proyecto)})
+        )
       ));
     });
     cont.append(tarjetas);
@@ -639,14 +704,14 @@
 
   function pintarPlanProyecto(){
     const cont = refs.planProyecto;
-    const proyecto = proyectoAffineActual();
+    const proyecto = proyectoActualData();
     if(!cont || !proyecto){
       if(cont) cont.hidden = true;
       return;
     }
     cont.hidden = false;
     vaciar(cont);
-    const elementos = elementosProyectoAffine(proyecto);
+    const elementos = elementosProyecto(proyecto);
     cont.append(
       el('div',{class:'gastos__plan-cabecera'},
         el('div',{},
@@ -659,7 +724,7 @@
     );
     refs.planEstado = cont.querySelector('.gastos__proyectos-estado');
     if(!elementos.length){
-      cont.append(el('div',{class:'vacio',texto:'La nota de AFFiNE no tiene elementos en su lista.'}));
+      cont.append(el('div',{class:'vacio',texto:'Este proyecto todavía no tiene elementos.'}));
       return;
     }
 
@@ -667,7 +732,7 @@
     elementos.forEach(elemento => {
       const clave = claveEstimacion(proyecto.id,elemento.id);
       const estimacion = estimacionElemento(proyecto.id,elemento.id);
-      const compras = comprasElementoAffine(proyecto,elemento);
+      const compras = comprasElemento(proyecto,elemento);
       const totalReal = compras.reduce((total,m)=>total + (Number(m.monto)||0),0);
       const estimacionInput = el('input',{
         type:'number',min:'0',step:'0.01',
@@ -704,7 +769,7 @@
       lista.append(el('article',{class:`gastos__plan-item${elemento.archivado ? ' archivado' : ''}`},
         el('div',{class:'gastos__plan-nombre'},
           el('strong',{texto:elemento.name}),
-          elemento.archivado ? el('span',{class:'tag',texto:'Ya no está en AFFiNE'}) : null
+          elemento.archivado ? el('span',{class:'tag',texto:'Elemento archivado'}) : null
         ),
         el('label',{class:'gastos__plan-estimacion'},
           el('span',{texto:'Estimado (€)'}),
@@ -729,7 +794,7 @@
     const { lista, stats, selCat, selMes, datalist, datalistProyecto, catResumen, ahorro, presupuestoProyecto } = refs;
     if(!lista) return;
 
-    pintarProyectosAffine();
+    pintarProyectos();
     pintarPlanProyecto();
     const cats = categoriasDisponibles();
     vaciar(selCat);
@@ -752,7 +817,7 @@
     vaciar(datalistProyecto);
     [...new Set([
       ...movimientos.map(m => String(m.proyecto || '').trim()),
-      ...proyectosAffine.map(proyecto => proyecto.name)
+      ...proyectos.map(proyecto => proyecto.name)
     ].filter(Boolean))]
       .sort((a,b)=>a.localeCompare(b,'es'))
       .forEach(p => datalistProyecto.append(el('option',{value:p})));
@@ -893,7 +958,7 @@
     vaciar(cont);
 
     const proyecto = proyectoActual();
-    const origen = proyectoAffineActual();
+    const origen = proyectoActualData();
     const clave = presupuestoProyectoKey(proyecto);
     const claveAnterior = `proyecto:${proyecto}`;
     if(origen && clave !== claveAnterior){
@@ -926,8 +991,8 @@
     const presupuesto = Math.max(0, Number(config.presupuestosProyectos[clavePresupuestoActual]) || 0);
     const gastado = movimientos.reduce((total, m) => {
       if(m.tipo !== 'gasto') return total;
-      if(origen && m.affineProjectId
-        ? m.affineProjectId !== origen.id
+      if(origen && m.projectId
+        ? m.projectId !== origen.id
         : claveProyecto(m.proyecto) !== claveProyecto(proyecto)) return total;
       return total + (Number(m.monto) || 0);
     }, 0);
@@ -976,7 +1041,7 @@
             el('h3',{texto:proyecto}),
             referenciaProyecto ? el('a',{
               class:'mov__enlace',href:referenciaProyecto,target:'_blank',rel:'noopener noreferrer',
-              texto:'↗ Abrir nota AFFiNE'
+              texto:'↗ Abrir referencia'
             }) : null
           ),
           el('label',{class:'gastos__presupuesto-entrada'},
@@ -1015,7 +1080,7 @@
       const enlaces = el('div',{class:'mov__enlaces'});
       if(referencia) enlaces.append(el('a',{
         class:'mov__enlace',href:referencia,target:'_blank',rel:'noopener noreferrer',
-        texto:'↗ Nota AFFiNE'
+        texto:'↗ Referencia'
       }));
       if(adjunto) enlaces.append(el('a',{
         class:'mov__enlace',href:adjunto,target:'_blank',rel:'noopener noreferrer',
@@ -1099,64 +1164,6 @@
     setTimeout(()=>refs.monto?.focus(),50);
   }
 
-  function abrirImportacionAffine(){
-    refs.formImportacion.reset();
-    refs.importacionEstado.textContent = '';
-    refs.dlgImportacion.showModal();
-  }
-
-  function importarDesdeAffine(e){
-    e.preventDefault();
-    if(!almacen.soportado){
-      refs.importacionEstado.textContent = 'Este Embed no puede guardar datos. Abre la PWA en una pestaña independiente para importar.';
-      return;
-    }
-
-    let importacion;
-    try{
-      importacion = parsearImportacionAffine(refs.importacionTexto.value);
-    }catch(error){
-      refs.importacionEstado.textContent = error.message;
-      return;
-    }
-
-    const confirmar = [
-      `Proyecto: ${importacion.name}`,
-      `Elementos: ${importacion.items.length}`,
-      '',
-      'Esto solo importa la lista. Los costos estimados y reales se gestionan en la PWA.'
-    ].join('\n');
-    if(!window.confirm(confirmar)) return;
-
-    const previo = proyectosAffine.find(proyecto => proyecto.id === importacion.id);
-    const proyecto = {
-      ...(previo || {}),
-      ...importacion,
-      source:previo && previo.source === 'affine-mcp' ? 'affine-mcp' : 'manual'
-    };
-    const proyectosNuevos = [
-      ...proyectosAffine.filter(item => item.id !== proyecto.id),
-      proyecto
-    ];
-    const datosNuevos = {
-      version:1,
-      updatedAt:new Date().toISOString(),
-      projects:proyectosNuevos
-    };
-    if(!almacen.escribir(AFFINE_KEY,datosNuevos)){
-      refs.importacionEstado.textContent = 'No se pudo guardar la lista del proyecto en este dispositivo.';
-      return;
-    }
-    proyectosAffine = leerProyectosAffine();
-
-    const destino = new URL(location.href);
-    destino.searchParams.set('proyecto',proyecto.name);
-    destino.searchParams.set('proyectoId',proyecto.id);
-    destino.searchParams.set('vista','gastos');
-    destino.searchParams.delete('embed');
-    location.assign(destino.href);
-  }
-
   function montar(contenedor){
     const barra = el('section',{class:'barra--gastos'},
       el('input',{id:'g-buscar',type:'search',placeholder:'Buscar…'}),
@@ -1177,13 +1184,12 @@
     const cab = el('div',{class:'gastos__cabecera'},
       el('h2',{style:'font-size:17px',texto:'Gastos'}),
       el('div',{class:'gastos__cab-acciones'},
-        el('button',{type:'button',class:'gastos__importar-btn',texto:'Importar desde AFFiNE',onclick:abrirImportacionAffine}),
         el('button',{type:'button',class:'primario',texto:'+ Nuevo',onclick:abrirNuevo})
       )
     );
 
     const stats      = el('section',{class:'stats'});
-    const proyectosPanel = el('section',{class:'gastos__proyectos-affine'});
+    const proyectosPanel = el('section',{class:'gastos__proyectos'});
     const planProyecto = el('section',{class:'gastos__plan-proyecto',hidden:true});
     const ahorro     = el('section',{class:'gastos__ahorro'});
     const graficas   = el('section',{class:'gastos__graficas'},
@@ -1221,33 +1227,40 @@
     proyectoCampo.hidden = !!(contexto.proyecto || contexto.proyectoId);
     const fecha = el('input',{type:'date'});
     const notas = el('textarea',{maxlength:'1000',placeholder:'Notas opcionales…'});
-    const urlReferencia = el('input',{id:'g-url-referencia',type:'text',inputmode:'url',autocomplete:'url',maxlength:'2048',placeholder:'https://affine.example/...'});
+    const urlReferencia = el('input',{id:'g-url-referencia',type:'text',inputmode:'url',autocomplete:'url',maxlength:'2048',placeholder:'https://...'});
     const urlAdjunto = el('input',{id:'g-url-adjunto',type:'text',inputmode:'url',autocomplete:'url',maxlength:'2048',placeholder:'https://filen.io/...'});
-    const movimientoEstado = el('div',{class:'gastos__importacion-estado',role:'status','aria-live':'polite'});
+    const movimientoEstado = el('div',{class:'gastos__estado-guardado',role:'status','aria-live':'polite'});
     const presupuestoProyecto = el('section',{class:'gastos__presupuesto-proyecto',hidden:true});
-    const dlgImportacion = el('dialog',{id:'g-importacion-affine'});
-    const formImportacion = el('form',{class:'form'});
-    const importacionTexto = el('textarea',{
-      id:'g-importacion-texto',rows:'10',maxlength:'30000',required:'true',
-      placeholder:'#GESTEEK_PROYECTO\nProyecto: Remodelación del cuarto\nID: remodelacion-cuarto\nElementos:\n- [mesa] Mesa\n- [ventilador] Ventilador\n- [pintura] Pintura'
+    const dlgProyecto = el('dialog',{id:'g-proyecto-dlg'});
+    const formProyecto = el('form',{class:'form'});
+    const proyectoEditorTitulo = el('h2',{style:'font-size:17px',texto:'Nuevo proyecto'});
+    const proyectoEditorId = el('input',{type:'hidden'});
+    const proyectoNombre = el('input',{id:'g-proyecto-nombre',type:'text',maxlength:'80',required:'true',placeholder:'Remodelación del cuarto'});
+    const proyectoElementos = el('textarea',{
+      id:'g-proyecto-elementos',
+      rows:'7',maxlength:'10000',
+      placeholder:'Mesa\nVentilador\nPintura'
     });
-    const importacionEstado = el('div',{class:'gastos__importacion-estado',role:'status','aria-live':'polite'});
-
-    formImportacion.append(
-      el('h2',{style:'font-size:17px',texto:'Importar proyecto desde AFFiNE'}),
-      el('p',{class:'gastos__importacion-ayuda',texto:'Pega la plantilla de la nota. Solo se importa el nombre y la lista; estimaciones y compras reales permanecen en la PWA.'}),
-      el('pre',{class:'gastos__importacion-ejemplo',texto:'#GESTEEK_PROYECTO\nProyecto: Remodelación del cuarto\nID: remodelacion-cuarto\nElementos:\n- [mesa] Mesa\n- [ventilador] Ventilador\n- [pintura] Pintura'}),
+    const proyectoEstado = el('div',{class:'gastos__estado-guardado',role:'status','aria-live':'polite'});
+    formProyecto.append(
+      proyectoEditorTitulo,
+      proyectoEditorId,
+      el('p',{class:'gastos__ayuda-proyecto',texto:'Añade un elemento por línea. Si lo renombras, conserva su ID entre corchetes para mantener su estimación e historial.'}),
       el('div',{class:'campo'},
-        el('label',{for:'g-importacion-texto',texto:'Bloque de la nota'}),
-        importacionTexto
+        el('label',{for:'g-proyecto-nombre',texto:'Nombre del proyecto'}),
+        proyectoNombre
       ),
-      importacionEstado,
+      el('div',{class:'campo'},
+        el('label',{for:'g-proyecto-elementos',texto:'Elementos'}),
+        proyectoElementos
+      ),
+      proyectoEstado,
       el('div',{class:'pie'},
-        el('button',{type:'button',texto:'Cancelar',onclick:()=>dlgImportacion.close()}),
-        el('button',{type:'submit',class:'primario',texto:'Importar proyecto'})
+        el('button',{type:'button',texto:'Cancelar',onclick:()=>dlgProyecto.close()}),
+        el('button',{type:'submit',class:'primario',texto:'Guardar proyecto'})
       )
     );
-    dlgImportacion.append(formImportacion);
+    dlgProyecto.append(formProyecto);
 
     form.append(
       dlgTitulo,
@@ -1262,7 +1275,7 @@
       ),
       el('div',{class:'fila2'},
         proyectoCampo,
-        el('div',{class:'campo'}, el('label',{for:'g-url-referencia',texto:'URL de la nota AFFiNE'}), urlReferencia)
+          el('div',{class:'campo'}, el('label',{for:'g-url-referencia',texto:'URL de referencia'}), urlReferencia)
       ),
       el('div',{class:'campo'}, el('label',{for:'g-url-adjunto',texto:'URL del archivo o recibo (Filen)'}), urlAdjunto),
       el('div',{class:'campo'}, el('label',{texto:'Notas'}), notas),
@@ -1276,15 +1289,16 @@
 
     contenedor.append(
       cab, barra, stats, proyectosPanel, planProyecto,
-      presupuestoProyecto, ahorro, graficas, catResumen, lista, dlg, dlgImportacion
+      presupuestoProyecto, ahorro, graficas, catResumen, lista, dlg, dlgProyecto
     );
 
     refs = {
       dlg, form, dlgTitulo, tipo, monto, descripcion, categoria, proyecto, fecha, notas,
       movimientoEstado,
       urlReferencia, urlAdjunto, lista, stats, catResumen, ahorro, presupuestoProyecto,
-      proyectosAffine:proyectosPanel, planProyecto,
-      dlgImportacion, formImportacion, importacionTexto, importacionEstado,
+      proyectos:proyectosPanel, planProyecto,
+      dlgProyecto, formProyecto, proyectoEditorId, proyectoEditorTitulo,
+      proyectoNombre, proyectoElementos, proyectoEstado,
       datalist, datalistProyecto,
       canvasEvol: graficas.querySelector('#g-chart-evol'),
       canvasCat:  graficas.querySelector('#g-chart-cat'),
@@ -1339,21 +1353,25 @@
           movimientoEditado = it;
           movimientoAnterior = { ...it };
           const proyectoAnterior = it.proyecto;
-          const afinidad = { projectId:it.affineProjectId, itemId:it.affineItemId };
+          const vinculoProyecto = { projectId:it.projectId, itemId:it.projectItemId };
           Object.assign(it, datos);
-          if(afinidad.projectId && claveProyecto(proyectoAnterior) !== claveProyecto(datos.proyecto) &&
-            contexto.proyectoId !== afinidad.projectId){
-            delete it.affineProjectId;
-            delete it.affineItemId;
+          if(vinculoProyecto.projectId && claveProyecto(proyectoAnterior) !== claveProyecto(datos.proyecto)){
+            delete it.projectId;
+            delete it.projectItemId;
           }
         }
       } else {
+        const proyectoVinculado = compraPlanificada || (
+          contexto.proyectoId && proyectoActualData()
+            ? { projectId:proyectoActualData().id }
+            : null
+        );
         movimientoNuevo = {
           id: util.uid(),
           ...datos,
-          ...(compraPlanificada ? {
-            affineProjectId:compraPlanificada.projectId,
-            affineItemId:compraPlanificada.itemId
+          ...(proyectoVinculado ? {
+            projectId:proyectoVinculado.projectId,
+            ...(proyectoVinculado.itemId ? {projectItemId:proyectoVinculado.itemId} : {})
           } : {}),
           creada: Date.now()
         };
@@ -1371,7 +1389,7 @@
       if(!contexto.proyecto && !contexto.proyectoId) comprobarObjetivo();
     });
 
-    formImportacion.addEventListener('submit',importarDesdeAffine);
+    formProyecto.addEventListener('submit',guardarProyectoManual);
 
     [urlReferencia,urlAdjunto].forEach(input => input.addEventListener('input', () => input.setCustomValidity('')));
 
@@ -1380,14 +1398,14 @@
       const fuera = e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
       if(fuera) dlg.close();
     });
-    dlgImportacion.addEventListener('click',(e)=>{
-      const r = dlgImportacion.getBoundingClientRect();
+    dlgProyecto.addEventListener('click',(e)=>{
+      const r = dlgProyecto.getBoundingClientRect();
       const fuera = e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
-      if(fuera) dlgImportacion.close();
+      if(fuera) dlgProyecto.close();
     });
 
     onKey = (e) => {
-      if(dlg.open || dlgImportacion.open) return;
+      if(dlg.open || dlgProyecto.open) return;
       const tag = (e.target.tagName||'').toLowerCase();
       if(tag==='input'||tag==='textarea'||tag==='select') return;
       if(e.key==='n'||e.key==='N'){ e.preventDefault(); abrirNuevo(); }
@@ -1397,6 +1415,7 @@
 
     cargar();
     cargarConfig();
+    migrarDatosLegacy();
     pintar();
   }
 
@@ -1404,7 +1423,7 @@
     if(onKey){ document.removeEventListener('keydown', onKey); onKey = null; }
     if(tmrBuscar){ clearTimeout(tmrBuscar); tmrBuscar = null; }
     try{ refs.dlg?.close(); }catch(e){}
-    try{ refs.dlgImportacion?.close(); }catch(e){}
+    try{ refs.dlgProyecto?.close(); }catch(e){}
     destruirGraficas();
     refs = {};
     editandoId = null;

@@ -21,7 +21,8 @@ Gestor.app = (() => {
   }
 
   function listaModulos(){ return [...modulos.values()]; }
-  function idsRemotos(){ return [...listaModulos().map(m => m.id), 'gastos_config', 'affine_projects']; }
+  function idsRemotos(){ return [...listaModulos().map(m => m.id), 'gastos_config', 'proyectos']; }
+  function modulosDatos(){ return [...listaModulos(), {id:'gastos_config'}, {id:'proyectos'}]; }
 
   function ir(id){
     if(!modulos.has(id)) return;
@@ -67,11 +68,12 @@ Gestor.app = (() => {
     aplicarTema(document.documentElement.dataset.tema === 'oscuro' ? 'claro' : 'oscuro');
   }
 
-  function estadoSheets(estado){
+  function estadoSupabase(estado){
     const etiqueta = $('#syncEstado');
     const nombres = {
       local: 'Solo dispositivo',
-      conectado: 'Sheets conectado',
+      sesion: 'Inicia sesión',
+      conectado: 'Supabase conectado',
       sincronizando: 'Sincronizando…',
       error: 'Error de sincronización'
     };
@@ -98,18 +100,18 @@ Gestor.app = (() => {
       tituloProyecto.hidden = false;
     }
 
-    window.addEventListener('gestor:sheets-status', e => {
-      estadoSheets(e.detail.estado);
-      if(e.detail.estado === 'conectado' && $('#aviso').dataset.tipo === 'sheets-error'){
+    window.addEventListener('gestor:supabase-status', e => {
+      estadoSupabase(e.detail.estado);
+      if(e.detail.estado === 'conectado' && $('#aviso').dataset.tipo === 'supabase-error'){
         $('#aviso').hidden = true;
       }
     });
-    window.addEventListener('gestor:sheets-error', e => {
-      estadoSheets('error');
-      mostrarAviso(`⚠️ Google Sheets: ${e.detail.mensaje} Los cambios locales se conservan.`, 'sheets-error');
+    window.addEventListener('gestor:supabase-error', e => {
+      estadoSupabase('error');
+      mostrarAviso(`⚠️ Supabase: ${e.detail.mensaje} Los cambios locales se conservan.`, 'supabase-error');
     });
     window.addEventListener('online', async () => {
-      if(!Gestor.sheets.configurado()) return;
+      if(!Gestor.supabase.configurado() || !Gestor.supabase.sesion()) return;
       const correcto = await almacen.sincronizarRemoto(idsRemotos());
       if(correcto && activo) ir(activo);
     });
@@ -123,18 +125,18 @@ Gestor.app = (() => {
     }
 
     // export/import
-    $('#btnExportar').addEventListener('click', () => almacen.exportarTodo(listaModulos()));
+    $('#btnExportar').addEventListener('click', () => almacen.exportarTodo(modulosDatos()));
     $('#btnImportar').addEventListener('click', () => $('#fileInput').click());
     $('#fileInput').addEventListener('change', (e) => {
       const f = e.target.files && e.target.files[0];
       if(!f) return;
-      almacen.importarTodo(f, listaModulos(), async (err) => {
+      almacen.importarTodo(f, modulosDatos(), async (err) => {
         e.target.value = '';
         if(err){ alert('❌ ' + err.message); return; }
-        if(Gestor.sheets.configurado()){
-          try{ await Gestor.sheets.sincronizarPendientes(); }
+        if(Gestor.supabase.configurado() && Gestor.supabase.sesion()){
+          try{ await Gestor.supabase.sincronizarPendientes(); }
           catch(error){
-            alert(`⚠️ Se importó en este dispositivo, pero no se sincronizó con Sheets: ${error.message}`);
+            alert(`⚠️ Se importó en este dispositivo, pero no se sincronizó con Supabase: ${error.message}`);
             return;
           }
         }
@@ -143,57 +145,119 @@ Gestor.app = (() => {
       });
     });
 
-    const dlgSheets = $('#dlgSheets');
-    const urlSheets = $('#sheetsUrl');
-    const tokenSheets = $('#sheetsToken');
-    const estadoDialogo = $('#sheetsDialogStatus');
-    const btnProbar = $('#btnSheetsProbar');
-    const btnConectar = $('#btnSheetsGuardar');
-    const btnDesconectar = $('#btnSheetsDesconectar');
+    const dlgSupabase = $('#dlgSupabase');
+    const urlSupabase = $('#supabaseUrl');
+    const anonKey = $('#supabaseAnonKey');
+    const emailSupabase = $('#supabaseEmail');
+    const passwordSupabase = $('#supabasePassword');
+    const estadoDialogo = $('#supabaseDialogStatus');
+    const btnProbar = $('#btnSupabaseProbar');
+    const btnRegistrar = $('#btnSupabaseRegistrar');
+    const btnIniciar = $('#btnSupabaseIniciar');
+    const btnCerrarSesion = $('#btnSupabaseCerrarSesion');
+    const btnDesconectar = $('#btnSupabaseDesconectar');
 
-    $('#btnSheets').addEventListener('click', () => {
-      const cfg = Gestor.sheets.configuracion();
-      urlSheets.value = cfg ? cfg.url : '';
-      tokenSheets.value = cfg ? cfg.token : '';
-      estadoDialogo.textContent = '';
+    function actualizarDialogoSupabase(){
+      const cfg = Gestor.supabase.configuracion();
+      const sesion = Gestor.supabase.sesion();
+      if(cfg){
+        urlSupabase.value = cfg.url;
+        anonKey.value = cfg.anonKey;
+      }
+      if(sesion && sesion.user.email) emailSupabase.value = sesion.user.email;
+      btnCerrarSesion.hidden = !sesion;
       btnDesconectar.hidden = !cfg;
-      dlgSheets.showModal();
+      btnRegistrar.disabled = !!sesion;
+      btnIniciar.disabled = !!sesion;
+      passwordSupabase.value = '';
+      estadoDialogo.textContent = sesion
+        ? `Sesión activa: ${sesion.user.email || 'usuario Supabase'}`
+        : cfg ? 'Configuración guardada. Inicia sesión para sincronizar.' : '';
+    }
+
+    $('#btnSupabase').addEventListener('click', () => {
+      actualizarDialogoSupabase();
+      dlgSupabase.showModal();
     });
     btnProbar.addEventListener('click', async () => {
-      estadoDialogo.textContent = 'Probando conexión…';
+      estadoDialogo.textContent = 'Comprobando proyecto Supabase…';
       try{
-        const resultado = await Gestor.sheets.probar({ url: urlSheets.value, token: tokenSheets.value });
-        estadoDialogo.textContent = `Conexión correcta${resultado ? `: ${resultado}` : ''}.`;
+        const resultado = await Gestor.supabase.probar({ url:urlSupabase.value, anonKey:anonKey.value });
+        estadoDialogo.textContent = `${resultado}. Ahora inicia sesión o crea tu cuenta.`;
       }catch(error){
         estadoDialogo.textContent = error.message;
       }
     });
-    btnConectar.addEventListener('click', async () => {
-      btnConectar.disabled = true;
-      estadoDialogo.textContent = 'Conectando y sincronizando datos…';
+    async function autenticarSupabase(accion){
+      if(!emailSupabase.checkValidity()){
+        emailSupabase.reportValidity();
+        return;
+      }
+      if(accion === 'registro' && passwordSupabase.value.length < 8){
+        passwordSupabase.setCustomValidity('La contraseña debe tener al menos 8 caracteres.');
+        passwordSupabase.reportValidity();
+        return;
+      }
+      btnRegistrar.disabled = true;
+      btnIniciar.disabled = true;
+      estadoDialogo.textContent = accion === 'registro' ? 'Creando cuenta…' : 'Iniciando sesión…';
       try{
-        const config = { url: urlSheets.value, token: tokenSheets.value };
-        await Gestor.sheets.probar(config);
-        Gestor.sheets.guardarConfiguracion(config);
+        const config = { url:urlSupabase.value, anonKey:anonKey.value };
+        await Gestor.supabase.probar(config);
+        await Gestor.supabase.configurar(config);
+        const resultado = accion === 'registro'
+          ? await Gestor.supabase.registrar(emailSupabase.value,passwordSupabase.value)
+          : await Gestor.supabase.iniciarSesion(emailSupabase.value,passwordSupabase.value);
+        passwordSupabase.value = '';
+        if(!resultado.session){
+          estadoDialogo.textContent = 'Cuenta creada. Confirma tu correo y luego inicia sesión aquí.';
+          return;
+        }
         const correcto = await almacen.sincronizarRemoto(idsRemotos());
-        if(!correcto) throw new Error('No se completó la sincronización. Revisa la conexión e inténtalo otra vez.');
+        if(!correcto) throw new Error('La sesión inició, pero no se sincronizaron los datos. Revisa la configuración y las políticas RLS.');
         estadoDialogo.textContent = 'Conectado. Tus datos ya están sincronizados.';
-        dlgSheets.close();
+        dlgSupabase.close();
         if(activo) ir(activo);
         $('#aviso').hidden = true;
       }catch(error){
         estadoDialogo.textContent = error.message;
       }finally{
-        btnConectar.disabled = false;
+        const haySesion = !!Gestor.supabase.sesion();
+        btnRegistrar.disabled = haySesion;
+        btnIniciar.disabled = haySesion;
+      }
+    }
+    btnRegistrar.addEventListener('click',() => autenticarSupabase('registro'));
+    btnIniciar.addEventListener('click',() => autenticarSupabase('inicio'));
+    btnCerrarSesion.addEventListener('click',async () => {
+      btnCerrarSesion.disabled = true;
+      try{
+        await Gestor.supabase.cerrarSesion();
+        actualizarDialogoSupabase();
+        mostrarAviso('Sesión cerrada. Los datos locales siguen disponibles en este dispositivo.');
+      }catch(error){
+        estadoDialogo.textContent = error.message;
+      }finally{
+        btnCerrarSesion.disabled = false;
       }
     });
-    btnDesconectar.addEventListener('click', () => {
-      Gestor.sheets.desconectar();
-      dlgSheets.close();
-      mostrarAviso('Google Sheets desconectado. Los datos guardados en este dispositivo se mantienen.');
+    [emailSupabase,passwordSupabase].forEach(input =>
+      input.addEventListener('input',() => input.setCustomValidity(''))
+    );
+    btnDesconectar.addEventListener('click', async () => {
+      btnDesconectar.disabled = true;
+      try{
+        await Gestor.supabase.desconectar();
+        dlgSupabase.close();
+        mostrarAviso('Supabase desconectado. Los datos guardados en este dispositivo se mantienen.');
+      }catch(error){
+        estadoDialogo.textContent = error.message;
+      }finally{
+        btnDesconectar.disabled = false;
+      }
     });
-    dlgSheets.addEventListener('click', e => {
-      if(e.target === dlgSheets) dlgSheets.close();
+    dlgSupabase.addEventListener('click', e => {
+      if(e.target === dlgSupabase) dlgSupabase.close();
     });
 
     // tabs y arranque
@@ -202,11 +266,18 @@ Gestor.app = (() => {
     const solicitada = contexto.embed ? 'gastos' : contexto.vista;
     const inicial = modulos.has(solicitada) ? solicitada :
       ((recordado && modulos.has(recordado)) ? recordado : listaModulos()[0]?.id);
-    if(Gestor.sheets.configurado()){
-      estadoSheets('sincronizando');
-      mostrarAviso('☁️ Sincronizando datos con Google Sheets…');
-      await almacen.sincronizarRemoto(idsRemotos());
-      if($('#syncEstado').dataset.estado !== 'error') $('#aviso').hidden = true;
+    try{
+      await Gestor.supabase.inicializar();
+      if(Gestor.supabase.configurado() && Gestor.supabase.sesion()){
+        estadoSupabase('sincronizando');
+        mostrarAviso('☁️ Sincronizando datos con Supabase…');
+        await almacen.sincronizarRemoto(idsRemotos());
+        if($('#syncEstado').dataset.estado !== 'error') $('#aviso').hidden = true;
+      }else if(Gestor.supabase.configurado()){
+        mostrarAviso('☁️ Inicia sesión en Supabase para sincronizar. Tus datos locales siguen disponibles.');
+      }
+    }catch(error){
+      Gestor.supabase.notificarError(error);
     }
     if(inicial) ir(inicial);
   }

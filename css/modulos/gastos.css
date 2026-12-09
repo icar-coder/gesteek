@@ -16,16 +16,10 @@
   gap:10px; flex-wrap:wrap; margin-bottom:14px;
 }
 .gastos__cab-acciones{display:flex;align-items:center;justify-content:flex-end;gap:8px;flex-wrap:wrap}
-.gastos__importacion-ayuda,.gastos__importacion-estado{font-size:13px;color:var(--suave)}
-.gastos__importacion-ejemplo{
-  margin:0;padding:11px;overflow-x:auto;white-space:pre-wrap;
-  color:var(--texto);background:rgba(127,127,127,.1);
-  border:1px solid var(--borde);border-radius:var(--radio-sm);
-  font:12px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace;
-}
-.gastos__importacion-estado{min-height:1.5em;color:#ff858a}
-#g-importacion-affine{width:min(640px,94vw)}
-#g-importacion-texto{min-height:180px;font:13px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace}
+.gastos__ayuda-proyecto,.gastos__estado-guardado{font-size:13px;color:var(--suave)}
+.gastos__estado-guardado{min-height:1.5em;color:#ff858a}
+#g-proyecto-dlg{width:min(600px,94vw)}
+#g-proyecto-dlg textarea{min-height:140px;font:13px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace}
 
 /* ===== Tasa de ahorro ===== */
 .gastos__ahorro{ margin-bottom:14px }
@@ -225,7 +219,7 @@
   .mov__monto{ margin-left:30px }
 }
 
-.gastos__proyectos-affine,.gastos__plan-proyecto{margin-bottom:14px}
+.gastos__proyectos,.gastos__plan-proyecto{margin-bottom:14px}
 .gastos__proyectos-cabecera,.gastos__plan-cabecera{
   display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin-bottom:10px
 }
@@ -246,10 +240,11 @@
 }
 .gastos__proyecto-card{display:flex;flex-direction:column;gap:12px}
 .gastos__proyecto-card h4{margin:0 0 4px;overflow-wrap:anywhere}
+.gastos__proyecto-acciones{display:flex;gap:8px;flex-wrap:wrap}
 .gastos__proyecto-totales{display:flex;flex-wrap:wrap;gap:10px 24px}
 .gastos__proyecto-totales span{display:grid;gap:2px;color:var(--suave);font-size:12px}
 .gastos__proyecto-totales strong{color:var(--texto);font-size:14px}
-.gastos__proyecto-card button{align-self:flex-start;min-height:38px}
+.gastos__proyecto-acciones button{min-height:38px}
 .gastos__plan-lista{display:grid;gap:9px}
 .gastos__plan-item{
   display:grid;grid-template-columns:minmax(140px,1fr) minmax(135px,.7fr) minmax(125px,.8fr) auto;
@@ -275,7 +270,7 @@
   .gastos__proyectos-cabecera button,.gastos__plan-cabecera button{width:100%;min-height:42px}
   .gastos__plan-item{grid-template-columns:1fr}
   .gastos__plan-nombre,.gastos__plan-item button{grid-column:auto}
-  .gastos__proyecto-card button{align-self:stretch}
+  .gastos__proyecto-acciones{display:grid;grid-template-columns:1fr}
 }
 @media(prefers-reduced-motion:reduce){
   .gastos__proyecto-card,.gastos__plan-item{animation:none;transition:none}
